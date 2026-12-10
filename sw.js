@@ -1,6 +1,6 @@
 // Offline support: serve the app shell from cache, refresh it in the background
 // (stale-while-revalidate), so an update reaches users on their next launch.
-const CACHE = 'reseller-tracker-v4';
+const CACHE = 'reseller-tracker-v5';
 const SHELL = [
   './', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
