@@ -19,7 +19,74 @@
   const ls = {
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+    del(k) { try { window.localStorage.removeItem(k); } catch (e) { /* ignore */ } },
   };
+
+  // Theme: 'system' follows the phone; 'light' / 'dark' are explicit. index.html applies it before paint.
+  const theme = {
+    mem: null,
+    pref() { const p = this.mem || ls.get('rt:theme'); return p === 'light' || p === 'dark' ? p : 'system'; },
+    isDark() {
+      const p = this.pref();
+      return p === 'dark' || (p === 'system' && !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    },
+    apply() {
+      const dark = this.isDark();
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      const m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute('content', dark ? '#0b0d12' : '#f4f5f9');
+      const b = document.getElementById('btn-theme');
+      if (b) b.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    },
+    set(p) {
+      this.mem = p === 'system' ? null : p;
+      if (p === 'system') ls.del('rt:theme'); else ls.set('rt:theme', p);
+      this.apply();
+    },
+  };
+
+  // Icons (24px stroke) ----------------------------------------------------------
+  const ICONS = {
+    revenue: '<path d="M12 2v20M17 6.5c0-1.9-2.2-3-5-3s-5 1.1-5 3.1c0 4.9 10 2.6 10 7.6 0 2.1-2.2 3.3-5 3.3s-5-1.2-5-3.2"/>',
+    roi: '<path d="M19 5 5 19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    receipt: '<path d="M5 3h14v18l-2.5-1.5L14 21l-2-1.5L10 21l-2.5-1.5L5 21zM9 8h6M9 12h6"/>',
+    wallet: '<path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v10a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2Z"/><circle cx="16" cy="14" r="1.2"/>',
+    box: '<path d="M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8"/>',
+    tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+    chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+    up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+    down: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+    camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+    truck: '<path d="M3 6h11v10H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
+    car: '<path d="M5 16v-5l2-5h10l2 5v5M3 11h18M5 16h14"/><circle cx="7.5" cy="16.5" r="1.5"/><circle cx="16.5" cy="16.5" r="1.5"/>',
+    repeat: '<path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/>',
+    home: '<path d="M3 21V9l9-5 9 5v12M7 21v-8h10v8M7 17h10"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  };
+  const icon = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+  function expenseIcon(cat) {
+    const c = String(cat || '').toLowerCase();
+    if (/ship|postage|label/.test(c)) return 'truck';
+    if (/mile|travel|gas|fuel|car/.test(c)) return 'car';
+    if (/subscr|software|app|membership/.test(c)) return 'repeat';
+    if (/stor|rent|unit/.test(c)) return 'home';
+    if (/suppl|pack|box|mailer|tape/.test(c)) return 'box';
+    return 'receipt';
+  }
+  const EMPTY_ART = `<svg class="empty-art" viewBox="0 0 112 88" aria-hidden="true" style="stroke:none;fill:none">
+    <ellipse cx="56" cy="81" rx="42" ry="5" style="fill:var(--surface-2)"/>
+    <rect x="16" y="38" width="46" height="40" rx="7" style="fill:var(--accent-soft)"/>
+    <rect x="16" y="48" width="46" height="3" style="fill:var(--accent);opacity:.25"/>
+    <rect x="48" y="18" width="44" height="60" rx="7" style="fill:var(--surface);stroke:var(--surface-3);stroke-width:2"/>
+    <rect x="57" y="31" width="24" height="4" rx="2" style="fill:var(--text-3)"/>
+    <rect x="57" y="40" width="16" height="4" rx="2" style="fill:var(--text-3);opacity:.6"/>
+    <path d="M70 56 83 43l11 11-13 13H70z" style="fill:var(--accent-fill)"/>
+    <circle cx="77.5" cy="51" r="2.2" style="fill:var(--surface)"/>
+  </svg>`;
+
 
   function uid() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -278,8 +345,14 @@
   // Only plain base64 raster data URLs: anything else could smuggle markup into the page.
   const isSafePhoto = (p) =>
     typeof p === 'string' && p.length < 3e6 && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(p);
+  function normalizeCredit(c) {
+    if (!c || typeof c !== 'object') return null;
+    const url = typeof c.url === 'string' && /^https:\/\/[^\s"'<>]+$/.test(c.url) ? c.url.slice(0, 600) : '';
+    return { text: str(c.text, 300), url };
+  }
   function normalizeItem(o) {
     o = o || {};
+    const photo = isSafePhoto(o.photo) ? o.photo : '';
     let status = ['unlisted', 'listed', 'sold'].includes(o.status) ? o.status : 'unlisted';
     if (status === 'sold' && !o.sale) status = 'unlisted';
     return {
@@ -295,7 +368,9 @@
       platform: str(o.platform, 80),
       listedDate: isISODate(o.listedDate) ? o.listedDate : '',
       notes: str(o.notes, 4000),
-      photo: isSafePhoto(o.photo) ? o.photo : '',
+      photo,
+      photoSource: photo ? (o.photoSource === 'stock' ? 'stock' : 'user') : '',
+      photoCredit: photo && o.photoSource === 'stock' ? normalizeCredit(o.photoCredit) : null,
       sale: status === 'sold' ? normalizeSale(o.sale) : null,
       createdAt: int(o.createdAt) || Date.now(),
       updatedAt: int(o.updatedAt) || Date.now(),
@@ -380,6 +455,22 @@
       default: return null;
     }
   }
+  /** The comparable earlier window for a period's "vs" figure, or null. */
+  function prevRangeFor(period) {
+    const d = new Date();
+    const y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+    const t = todayISO();
+    const clampDay = (yy, mm) => Math.min(day, new Date(yy, mm + 1, 0).getDate());
+    switch (period) {
+      case 'month':
+        return { start: isoOf(new Date(y, m - 1, 1)), end: isoOf(new Date(y, m - 1, clampDay(y, m - 1))), label: 'this point last month' };
+      case 'lastmonth':
+        return { start: isoOf(new Date(y, m - 2, 1)), end: isoOf(new Date(y, m - 1, 0)), label: 'the month before' };
+      case '30d': return { start: addDays(t, -59), end: addDays(t, -30), label: 'the 30 days before' };
+      case 'year': return { start: `${y - 1}-01-01`, end: isoOf(new Date(y - 1, m, clampDay(y - 1, m))), label: 'this point last year' };
+      default: return null;
+    }
+  }
   const inRange = (date, r) => !r || (date >= r.start && date <= r.end);
   const periodLabel = (p) => (PERIODS.find((x) => x[0] === p) || PERIODS[4])[1];
 
@@ -415,7 +506,9 @@
       if (a.dataset.tab === ui.route) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     });
-    $('#fab').setAttribute('aria-label', ui.route === 'expenses' ? 'Add expense' : 'Add item');
+    const addLabel = ui.route === 'expenses' ? 'Add expense' : 'Add item';
+    $('#fab').setAttribute('aria-label', addLabel);
+    $('#fab .add-label').textContent = addLabel;
     r.render();
     hydratePhotos(view);
   }
@@ -425,6 +518,11 @@
     window.scrollTo(0, y);
   }
 
+  function segHTMLRaw(name, options, current) {
+    return `<div class="seg" role="group" data-seg="${name}" style="margin:0">${options
+      .map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === current}">${esc(l)}</button>`)
+      .join('')}</div>`;
+  }
   function segHTML(name, options, current) {
     return `<div class="seg" role="group" data-seg="${name}">${options
       .map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === current}">${esc(l)}</button>`)
@@ -459,57 +557,77 @@
 
   // Photos are attached after rendering (hydratePhotos) so big data URLs never pass through HTML strings.
   function thumbHTML(it) {
-    if (it.photo) return `<span class="thumb"><img alt="" data-photo="${esc(it.id)}" decoding="async"></span>`;
-    const ch = (it.name || '?').trim().charAt(0).toUpperCase() || '?';
-    return `<span class="thumb" aria-hidden="true">${esc(ch)}</span>`;
+    return it.photo ? `<span class="thumb"><img alt="" data-photo="${esc(it.id)}" decoding="async"></span>` : '';
   }
 
   // ---------------------------------------------------------------------------
   // Dashboard
   // ---------------------------------------------------------------------------
+  function netFor(r) {
+    const sold = state.items.filter((i) => isSold(i) && inRange(i.sale.date, r));
+    const exps = state.expenses.filter((e) => inRange(e.date, r));
+    return { sold, exps, gross: sum(sold, saleProfit), expTotal: sum(exps, (e) => e.amount) };
+  }
+
+  function welcomeHTML() {
+    return `
+      <div class="card welcome">
+        ${EMPTY_ART}
+        <h2>Know what you really make reselling.</h2>
+        <p>Log what you buy, mark it sold when it sells, and see your profit after fees, shipping and expenses.</p>
+        <ul>
+          <li><span>${icon('image')}</span>Inventory with photos, found from the item name</li>
+          <li><span>${icon('receipt')}</span>Platform fees estimated for you</li>
+          <li><span>${icon('chart')}</span>Profit by month and by platform</li>
+        </ul>
+        <div class="btn-row">
+          <button class="btn primary" data-act="add-item">Add your first item</button>
+          <button class="btn" data-act="demo">Try with demo data</button>
+        </div>
+        <p class="fine">Your data stays on this device. Back it up any time from Settings.</p>
+      </div>`;
+  }
+
   function renderDashboard() {
     if (!state.items.length && !state.expenses.length) {
-      view.innerHTML = `
-        <div class="card empty">
-          <h3>Welcome to Reseller Tracker</h3>
-          <p>Log what you buy, mark it sold when it sells, and see your real profit after fees, shipping and expenses.</p>
-          <div class="btn-row" style="max-width:420px;margin:0 auto">
-            <button class="btn primary" data-act="add-item">Add your first item</button>
-            <button class="btn" data-act="demo">Try with demo data</button>
-          </div>
-          <p class="muted" style="margin-top:18px;font-size:13px">Your data stays on this device. Use Settings → Export to back it up.</p>
-        </div>`;
+      view.innerHTML = welcomeHTML();
       return;
     }
 
     const period = ui.dashPeriod;
-    const r = rangeFor(period);
-    const sold = state.items.filter((i) => isSold(i) && inRange(i.sale.date, r));
-    const exps = state.expenses.filter((e) => inRange(e.date, r));
-    const gross = sum(sold, saleProfit);
+    const { sold, exps, gross, expTotal } = netFor(rangeFor(period));
+    const net = gross - expTotal;
     const revenue = sum(sold, saleRevenue);
     const cogs = sum(sold, (i) => i.cost);
     const feesShip = sum(sold, saleCosts);
-    const expTotal = sum(exps, (e) => e.amount);
-    const net = gross - expTotal;
     const roi = cogs > 0 ? gross / cogs : null;
     const margin = revenue > 0 ? gross / revenue : null;
-    const held = sold.map(daysHeld).filter((d) => d != null);
+    const held = sold.map(daysHeld).filter((d) => d != null && d >= 0);
     const avgDays = held.length ? Math.round(sum(held, (d) => d) / held.length) : null;
+
+    let delta = '';
+    const pr = prevRangeFor(period);
+    if (pr) {
+      const prev = netFor(pr);
+      if (prev.sold.length || prev.exps.length) {
+        const diff = net - (prev.gross - prev.expTotal);
+        delta = `<span class="hero-delta">${icon(diff >= 0 ? 'up' : 'down')}<span class="num">${money(Math.abs(diff))}</span>&nbsp;vs ${esc(pr.label)}</span>`;
+      }
+    }
 
     const inv = state.items.filter((i) => !isSold(i));
     const invCost = sum(inv, (i) => i.cost);
     const listed = inv.filter((i) => i.status === 'listed');
     const listedValue = sum(listed, (i) => i.listPrice);
     const stale = inv.filter(isStale).sort((a, b) => (a.purchaseDate < b.purchaseDate ? -1 : 1));
-    const unlistedCount = inv.length - listed.length;
 
-    const kpi = (label, value, sub, cls = '') =>
-      `<div class="kpi ${cls}"><div class="label">${esc(label)}</div><div class="value num">${value}</div>${
-        sub ? `<div class="sub">${sub}</div>` : ''
-      }</div>`;
+    const kpi = (ic, label, value, sub) => `
+      <div class="kpi">
+        <div class="kpi-head"><span class="kpi-icon">${icon(ic)}</span><span class="label">${esc(label)}</span></div>
+        <div class="value num">${value}</div>
+        ${sub ? `<div class="sub">${sub}</div>` : ''}
+      </div>`;
 
-    // Platform breakdown
     const byPlat = {};
     sold.forEach((i) => {
       const k = i.sale.platform || 'Other';
@@ -517,46 +635,53 @@
       b.n++; b.rev += saleRevenue(i); b.profit += saleProfit(i);
     });
     const platRows = Object.entries(byPlat).sort((a, b) => b[1].profit - a[1].profit);
+    const maxRev = Math.max(1, ...platRows.map(([, b]) => b.rev));
 
     view.innerHTML = `
       ${segHTML('dash-period', PERIODS, period)}
+      <section class="hero" aria-label="Net profit">
+        <div class="hero-label">Net profit · ${esc(periodLabel(period))}</div>
+        <div class="hero-value num">${money(net)}</div>
+        <div class="hero-sub num">${money(gross)} from sales − ${money(expTotal)} expenses</div>
+        ${delta}
+        <div class="hero-stats">
+          <div class="hero-stat"><div class="k">Revenue</div><div class="v num">${money(revenue)}</div></div>
+          <div class="hero-stat"><div class="k">Sales</div><div class="v num">${sold.length}</div></div>
+          <div class="hero-stat"><div class="k">Avg profit</div><div class="v num">${sold.length ? money(Math.round(gross / sold.length)) : '—'}</div></div>
+        </div>
+      </section>
+
       <div class="kpis">
-        ${kpi(`Net profit · ${periodLabel(period)}`, `<span class="${toneClass(net)}">${money(net)}</span>`,
-          `${money(gross)} from sales − ${money(expTotal)} expenses`, 'hero')}
-        ${kpi('Revenue', money(revenue), `${sold.length} sale${sold.length === 1 ? '' : 's'}`)}
-        ${kpi('Avg profit / sale', sold.length ? money(Math.round(gross / sold.length)) : '—', `Margin ${pct(margin)}`)}
-        ${kpi('ROI', pct(roi), `on ${money(cogs)} cost of goods`)}
-        ${kpi('Avg days to sell', avgDays == null ? '—' : avgDays, 'purchase → sale')}
-        ${kpi('Fees & shipping', money(feesShip), 'paid on sales')}
-        ${kpi('Expenses', money(expTotal), `${exps.length} entr${exps.length === 1 ? 'y' : 'ies'}`)}
-        ${kpi('In inventory', inv.length, `${money(invCost)} at cost`)}
-        ${kpi('Listed value', money(listedValue), `${listed.length} listed · ${unlistedCount} unlisted`)}
+        ${kpi('roi', 'Return on cost', pct(roi), `Margin ${pct(margin)}`)}
+        ${kpi('clock', 'Days to sell', avgDays == null ? '—' : avgDays, 'average, bought → sold')}
+        ${kpi('receipt', 'Fees & shipping', money(feesShip), 'paid on these sales')}
+        ${kpi('wallet', 'Expenses', money(expTotal), `${exps.length} entr${exps.length === 1 ? 'y' : 'ies'}`)}
+        ${kpi('box', 'In inventory', inv.length, `${money(invCost)} at cost`)}
+        ${kpi('tag', 'Listed value', money(listedValue), `${listed.length} listed · ${inv.length - listed.length} not yet`)}
       </div>
 
       <div class="card">
-        <h3>Net profit by month · last 12 months</h3>
+        <h3 class="card-title">Net profit by month <small>Last 12 months</small></h3>
         <div class="chart-wrap"><div class="chart" id="month-chart"></div></div>
         <details class="table-view"><summary>Show as table</summary><div id="month-table"></div></details>
       </div>
 
       <div class="card">
-        <h3>By platform · ${esc(periodLabel(period))}</h3>
-        ${platRows.length ? `
-        <table class="tbl">
-          <thead><tr><th>Platform</th><th class="r">Sales</th><th class="r">Revenue</th><th class="r">Profit</th></tr></thead>
-          <tbody>${platRows.map(([k, b]) => `
-            <tr><td>${esc(k)}</td><td class="r num">${b.n}</td><td class="r num">${money(b.rev)}</td>
-            <td class="r num ${toneClass(b.profit)}">${money(b.profit)}</td></tr>`).join('')}
-          </tbody>
-        </table>` : `<p class="muted" style="margin:0">No sales in this period.</p>`}
+        <h3 class="card-title">By platform <small>${esc(periodLabel(period))}</small></h3>
+        ${platRows.length ? platRows.map(([k, b]) => `
+          <div class="plat">
+            <span class="name">${esc(k)}</span>
+            <span class="amt num ${toneClass(b.profit)}">${money(b.profit)}</span>
+            <span class="meta num">${b.n} sale${b.n === 1 ? '' : 's'} · ${money(b.rev)} revenue</span>
+            <span class="meta" style="text-align:right">profit</span>
+            <div class="share" aria-hidden="true"><i style="width:${Math.max(2, Math.round((b.rev / maxRev) * 100))}%"></i></div>
+          </div>`).join('') : `<p class="muted" style="margin:0">No sales in this period.</p>`}
       </div>
 
-      <div class="card">
-        <h3>Sitting too long · ${stale.length} item${stale.length === 1 ? '' : 's'} over ${state.settings.staleDays} days</h3>
-        ${stale.length ? `<div class="list">${stale.slice(0, 5).map(invRowHTML).join('')}</div>
-          ${stale.length > 5 ? `<div class="btn-row"><a class="btn block" href="#inventory" data-act="show-stale">See all ${stale.length}</a></div>` : ''}`
-          : `<p class="muted" style="margin:0">Nothing stale. Nice turnover!</p>`}
-      </div>`;
+      <h3 class="card-title section-title">Sitting too long <small>${stale.length} over ${state.settings.staleDays} days</small></h3>
+      ${stale.length ? `<div class="list">${stale.slice(0, 5).map(invRowHTML).join('')}</div>
+        ${stale.length > 5 ? `<div class="btn-row"><a class="btn block" href="#inventory" data-act="show-stale">See all ${stale.length}</a></div>` : ''}`
+        : `<div class="card"><p class="muted" style="margin:0">Nothing stale. Nice turnover!</p></div>`}`;
 
     bindSeg('dash-period', (v) => {
       ui.dashPeriod = v;
@@ -695,21 +820,20 @@
   // ---------------------------------------------------------------------------
   function invRowHTML(it) {
     const d = daysHeld(it);
-    const badges = [];
-    if (it.status === 'listed') badges.push('<span class="badge listed">Listed</span>');
-    else badges.push('<span class="badge">Unlisted</span>');
-    if (isStale(it)) badges.push(`<span class="badge stale">${d}d</span>`);
-    const sub = [it.category, it.status === 'listed' && it.platform, d != null && !isStale(it) ? `${d}d held` : '']
-      .filter(Boolean).map(esc).join(' · ');
-    const big = it.status === 'listed' && it.listPrice ? money(it.listPrice) : money(it.cost);
-    const small = it.status === 'listed' && it.listPrice ? `cost ${money(it.cost)}` : 'cost';
+    const stale = isStale(it);
+    const listed = it.status === 'listed';
+    const badges = (listed ? '<span class="badge listed">Listed</span>' : '<span class="badge">Unlisted</span>') +
+      (stale ? `<span class="badge stale">${d}d</span>` : '');
+    const meta = [it.category, listed && it.platform, d != null && !stale ? (d === 0 ? 'today' : `${d}d`) : ''].filter(Boolean).map(esc).join(' · ');
+    const big = listed && it.listPrice ? money(it.listPrice) : money(it.cost);
+    const small = listed && it.listPrice ? `cost ${money(it.cost)}` : 'cost';
     return `<button class="row" data-open="${esc(it.id)}">
       ${thumbHTML(it)}
       <span class="row-main">
-        <span class="row-title" style="display:block">${esc(it.name)}</span>
-        <span class="row-sub" style="display:block">${badges.join(' ')} ${sub}</span>
+        <span class="row-title">${esc(it.name)}</span>
+        <span class="row-sub">${badges}<span class="meta">${meta}</span></span>
       </span>
-      <span class="row-end"><span class="big num" style="display:block">${big}</span><span class="small num" style="display:block">${small}</span></span>
+      <span class="row-end"><span class="big num">${big}</span><span class="small num">${small}</span></span>
     </button>`;
   }
 
@@ -722,17 +846,6 @@
       if (it && isSafePhoto(it.photo)) img.src = it.photo;
       img.removeAttribute('data-photo');
     });
-  }
-  function setPreview(el, photo) {
-    el.textContent = '';
-    if (photo) {
-      const img = document.createElement('img');
-      img.alt = '';
-      img.src = photo;
-      el.appendChild(img);
-    } else {
-      el.textContent = '📷';
-    }
   }
 
   function matches(q, ...fields) {
@@ -755,6 +868,7 @@
           <option value="name">Name A–Z</option>
         </select>
       </div>
+      <div id="inv-tip"></div>
       <div id="inv-summary" class="list-summary"></div>
       <div id="inv-list" class="list"></div>`;
     $('#inv-sort').value = s.sort;
@@ -781,13 +895,20 @@
       name: (a, b) => a.name.localeCompare(b.name),
     };
     list.sort(sorters[s.sort] || sorters.newest);
+    const missing = state.items.filter((i) => !i.photo).length;
+    $('#inv-tip').innerHTML = missing >= 3 && !bulkPhotos.running && !ls.get('rt:photoTipDone')
+      ? `<div class="tip"><span class="kpi-icon">${icon('image')}</span>
+          <span class="tip-text"><b>${missing} items have no photo.</b> Find stock photos from their names?</span>
+          <button class="btn sm primary" data-act="bulk-photos">Find</button>
+          <button class="icon-btn" data-act="tip-close" aria-label="Dismiss">${icon('x')}</button></div>`
+      : '';
     $('#inv-summary').innerHTML = `<span>${list.length} item${list.length === 1 ? '' : 's'}</span>
       <span class="num">${money(sum(list, (i) => i.cost))} cost · ${money(sum(list, (i) => (i.status === 'listed' ? i.listPrice : 0)))} listed</span>`;
     $('#inv-list').innerHTML = list.length
       ? list.slice(0, s.limit).map(invRowHTML).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-inv')
       : total
         ? `<div class="empty"><p>No items match.</p></div>`
-        : `<div class="empty"><h3>No inventory yet</h3><p>Tap + to add something you bought to resell.</p>
+        : `<div class="empty">${EMPTY_ART}<h3>No inventory yet</h3><p>Tap + to add something you bought to resell.</p>
            <button class="btn primary" data-act="add-item">Add item</button></div>`;
     hydratePhotos($('#inv-list'));
   }
@@ -797,15 +918,15 @@
   // ---------------------------------------------------------------------------
   function soldRowHTML(it) {
     const p = saleProfit(it);
-    const sub = [`${fmtDate(it.sale.date)}`, it.sale.platform].filter(Boolean).map(esc).join(' · ');
+    const meta = [fmtDate(it.sale.date), it.sale.platform].filter(Boolean).map(esc).join(' · ');
     return `<button class="row" data-open="${esc(it.id)}">
       ${thumbHTML(it)}
       <span class="row-main">
-        <span class="row-title" style="display:block">${esc(it.name)}</span>
-        <span class="row-sub" style="display:block">${sub}</span>
+        <span class="row-title">${esc(it.name)}</span>
+        <span class="row-sub"><span class="meta">${meta}</span></span>
       </span>
-      <span class="row-end"><span class="big num ${toneClass(p)}" style="display:block">${signedMoney(p)}</span>
-      <span class="small num" style="display:block">sold ${money(saleRevenue(it))}</span></span>
+      <span class="row-end"><span class="big num ${toneClass(p)}">${signedMoney(p)}</span>
+      <span class="small num">sold ${money(saleRevenue(it))}</span></span>
     </button>`;
   }
 
@@ -852,7 +973,7 @@
       ? list.slice(0, s.limit).map(soldRowHTML).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-sold')
       : all.length
         ? `<div class="empty"><p>No sales match.</p></div>`
-        : `<div class="empty"><h3>No sales yet</h3><p>Open an item in Inventory and tap “Mark as sold”.</p>
+        : `<div class="empty">${EMPTY_ART}<h3>No sales yet</h3><p>Open an item in Inventory and tap “Mark as sold”.</p>
            <a class="btn" href="#inventory">Go to inventory</a></div>`;
     hydratePhotos($('#sold-list'));
   }
@@ -887,21 +1008,21 @@
     list.forEach((e) => { cats[e.category] = (cats[e.category] || 0) + e.amount; });
     const catRows = Object.entries(cats).sort((a, b) => b[1] - a[1]);
     $('#exp-cats').innerHTML = catRows.length > 1
-      ? `<div class="card" style="margin-bottom:12px;padding:10px 14px"><table class="tbl"><tbody>${catRows
-          .map(([c, v]) => `<tr><td>${esc(c)}</td><td class="r num">${money(v)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="card" style="margin-bottom:12px;padding:6px 16px"><table class="tbl"><tbody>${catRows
+          .map(([c, v]) => `<tr><td>${esc(c)}</td><td class="r num"><b>${money(v)}</b></td></tr>`).join('')}</tbody></table></div>`
       : '';
     $('#exp-list').innerHTML = list.length
       ? list.slice(0, s.limit).map((e) => `<button class="row" data-exp="${esc(e.id)}">
-          <span class="thumb" aria-hidden="true">${esc((e.category || '?').charAt(0).toUpperCase())}</span>
+          <span class="row-icon">${icon(expenseIcon(e.category))}</span>
           <span class="row-main">
-            <span class="row-title" style="display:block">${esc(e.description || e.category)}</span>
-            <span class="row-sub" style="display:block">${esc(fmtDate(e.date))} · ${esc(e.category)}</span>
+            <span class="row-title">${esc(e.description || e.category)}</span>
+            <span class="row-sub"><span class="meta">${esc(fmtDate(e.date))} · ${esc(e.category)}</span></span>
           </span>
-          <span class="row-end"><span class="big num" style="display:block">${money(e.amount)}</span></span>
+          <span class="row-end"><span class="big num">${money(e.amount)}</span></span>
         </button>`).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-exp')
       : state.expenses.length
         ? `<div class="empty"><p>No expenses match.</p></div>`
-        : `<div class="empty"><h3>No expenses yet</h3><p>Track supplies, mileage, subscriptions and other costs so your net profit is real.</p>
+        : `<div class="empty">${EMPTY_ART}<h3>No expenses yet</h3><p>Track supplies, mileage, subscriptions and other costs so your net profit is real.</p>
            <button class="btn primary" data-act="add-expense">Add expense</button></div>`;
   }
 
@@ -1035,7 +1156,7 @@
       const p = saleProfit(it);
       const rev = saleRevenue(it);
       saleHTML = `
-        <div class="form-section" style="margin:16px 0 8px">Sale</div>
+        <div class="sub-title">Sale</div>
         <dl class="kv">
           ${row('Sold', esc(fmtDate(s.date)) + (s.platform ? ` on ${esc(s.platform)}` : ''))}
           ${row('Sale price', money(s.price))}
@@ -1052,13 +1173,16 @@
           ${d != null ? `<div><span class="muted">Days to sell</span><span class="num">${d}</span></div>` : ''}
         </div>`;
     }
+    const credit = it.photoSource === 'stock' && it.photoCredit && it.photoCredit.text
+      ? `<p class="credit">Stock photo: ${it.photoCredit.url
+          ? `<a href="${esc(it.photoCredit.url)}" target="_blank" rel="noopener noreferrer">${esc(it.photoCredit.text)}</a>`
+          : esc(it.photoCredit.text)}</p>`
+      : '';
     const html = `
+      ${it.photo ? `<div class="detail-photo"><img alt="" data-photo="${esc(it.id)}">${it.photoSource === 'stock' ? '<span class="badge stock">Stock photo</span>' : ''}</div>${credit}` : ''}
       <div class="detail-head">
-        ${thumbHTML(it)}
-        <div style="min-width:0">
-          <h3>${esc(it.name)}</h3>
-          <div>${badge} ${isStale(it) ? '<span class="badge stale">Stale</span>' : ''}</div>
-        </div>
+        <h3>${esc(it.name)}</h3>
+        <div class="badges">${badge}${isStale(it) ? '<span class="badge stale">Stale</span>' : ''}</div>
       </div>
       <dl class="kv">
         ${row('SKU', esc(it.sku))}
@@ -1072,7 +1196,7 @@
           ? row('Est. profit', (() => { const e = it.listPrice - estimateFees(it.platform, it.listPrice, 0) - it.cost; return `<span class="${toneClass(e)}">${money(e)}</span>`; })())
           : ''}
       </dl>
-      ${it.notes ? `<p style="white-space:pre-wrap;font-size:14px;background:var(--surface-2);padding:10px 12px;border-radius:10px">${esc(it.notes)}</p>` : ''}
+      ${it.notes ? `<p class="notes">${esc(it.notes)}</p>` : ''}
       ${saleHTML}
       <div class="btn-row">
         ${sold
@@ -1131,6 +1255,171 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Stock photos — free, keyless sources searched from the item name.
+  //   1. Openverse (Creative Commons images that allow commercial use)
+  //   2. Wikipedia page images (free-licensed) as a fallback
+  // A chosen image is downloaded, shrunk and stored with the item (works offline).
+  // ---------------------------------------------------------------------------
+  const stock = {
+    cache: new Map(),
+    openverseBlockedUntil: 0,
+
+    /** "Nike Air Max 90, size 10 (NWT)" -> "nike air max 90" */
+    cleanQuery(name) {
+      const q = String(name || '').toLowerCase()
+        .replace(/['’]/g, '')
+        .replace(/\(.*?\)|\[.*?\]/g, ' ')
+        .replace(/\b(?:size|sz|sizes|us|uk|eu|w|l)\s*\d+(?:\.\d+)?\b/g, ' ')
+        .replace(/\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?\b/g, ' ')
+        .replace(/\b(?:xxs|xs|s|m|l|xl|xxl|xxxl|[2-5]xl|os|osfa)\b/g, ' ')
+        .replace(/\b(?:nwt|nwot|nwob|nib|bnib|euc|guc|vguc|lot of \d+|set of \d+|lot|bundle|qty|pcs)\b/g, ' ')
+        .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return q.split(' ').slice(0, 6).join(' ');
+    },
+
+    async getJSON(url) {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 9000) : null;
+      try {
+        const res = await fetch(url, { signal: ctl ? ctl.signal : undefined, credentials: 'omit' });
+        if (res.status === 429) { const e = new Error('rate limited'); e.rateLimited = true; throw e; }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+
+    async openverse(q) {
+      if (Date.now() < this.openverseBlockedUntil) return [];
+      try {
+        const d = await this.getJSON('https://api.openverse.org/v1/images/?q=' + encodeURIComponent(q) +
+          '&page_size=12&license_type=commercial&mature=false');
+        const lic = (r) => {
+          const l = String(r.license || '').toLowerCase();
+          if (l === 'cc0') return 'CC0';
+          if (l === 'pdm') return 'Public domain';
+          return ('CC ' + l.toUpperCase() + ' ' + (r.license_version || '')).trim();
+        };
+        return (Array.isArray(d && d.results) ? d.results : [])
+          .filter((r) => r && typeof r.thumbnail === 'string' && /^https:\/\/api\.openverse\.org\//.test(r.thumbnail))
+          .map((r) => ({
+            thumb: r.thumbnail,
+            credit: {
+              text: `“${String(r.title || 'Photo').slice(0, 80)}”${r.creator ? ' by ' + String(r.creator).slice(0, 60) : ''} · ${lic(r)} · via Openverse`,
+              url: typeof r.foreign_landing_url === 'string' ? r.foreign_landing_url : '',
+            },
+          }));
+      } catch (e) {
+        if (e.rateLimited) this.openverseBlockedUntil = Date.now() + 60000;
+        return [];
+      }
+    },
+
+    async wikipedia(q) {
+      try {
+        const d = await this.getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*' +
+          '&generator=search&gsrnamespace=0&gsrlimit=8&gsrsearch=' + encodeURIComponent(q) +
+          '&prop=pageimages&piprop=thumbnail&pithumbsize=480');
+        const pages = Object.values((d && d.query && d.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+        return pages
+          .filter((pg) => pg.thumbnail && /^https:\/\/upload\.wikimedia\.org\//.test(pg.thumbnail.source))
+          .map((pg) => ({
+            thumb: pg.thumbnail.source,
+            credit: {
+              text: `${String(pg.title).slice(0, 80)} · Wikipedia`,
+              url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(pg.title).replace(/ /g, '_')),
+            },
+          }));
+      } catch (e) {
+        return [];
+      }
+    },
+
+    /** Up to 8 candidate images for an item name ([] when nothing suitable is found). */
+    async search(name) {
+      const q = this.cleanQuery(name);
+      if (q.length < 3) return [];
+      if (this.cache.has(q)) return this.cache.get(q);
+      let results = await this.openverse(q);
+      const words = q.split(' ');
+      if (results.length < 3 && words.length > 3) results = results.concat(await this.openverse(words.slice(0, 3).join(' ')));
+      if (results.length < 3) results = results.concat(await this.wikipedia(q));
+      const seen = new Set();
+      results = results.filter((r) => !seen.has(r.thumb) && seen.add(r.thumb)).slice(0, 8);
+      if (results.length) this.cache.set(q, results);
+      return results;
+    },
+
+    /** Download a candidate and shrink it to a stored JPEG data URL. */
+    async toDataURL(url) {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 15000) : null;
+      try {
+        const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: ctl ? ctl.signal : undefined });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        if (blob.type && !/^image\//.test(blob.type)) throw new Error('not an image');
+        return await resizeImage(blob, 420, 0.8);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+
+  /** Fill in stock photos for every item that has none (one search per distinct name). */
+  const bulkPhotos = { running: false, done: 0, total: 0 };
+  async function findMissingPhotos(onProgress) {
+    if (bulkPhotos.running) return;
+    const groups = new Map();
+    state.items.filter((i) => !i.photo).forEach((i) => {
+      const q = stock.cleanQuery(i.name);
+      if (q.length < 3) return;
+      if (!groups.has(q)) groups.set(q, []);
+      groups.get(q).push(i);
+    });
+    if (!groups.size) { toast('Every item already has a photo.'); return; }
+    Object.assign(bulkPhotos, { running: true, done: 0, total: groups.size });
+    let added = 0, missed = 0, failed = false;
+    try {
+      for (const items of groups.values()) {
+        const results = await stock.search(items[0].name);
+        let photo = '', credit = null;
+        for (const r of results.slice(0, 3)) {
+          try { photo = await stock.toDataURL(r.thumb); credit = r.credit; break; } catch (e) { /* try the next one */ }
+        }
+        const live = items.filter((it) => state.items.includes(it) && !it.photo);
+        if (photo && live.length) {
+          const prev = live.map((it) => [it, it.photo, it.photoSource, it.photoCredit]);
+          live.forEach((it) => { it.photo = photo; it.photoSource = 'stock'; it.photoCredit = credit; });
+          if (!(await saveMany('items', live))) {
+            prev.forEach(([it, a, b, c]) => { it.photo = a; it.photoSource = b; it.photoCredit = c; });
+            failed = true;
+            break;
+          }
+          added += live.length;
+        } else if (!photo) {
+          missed += items.length;
+        }
+        bulkPhotos.done++;
+        if (onProgress) onProgress();
+        await new Promise((r) => setTimeout(r, 350)); // be gentle with the free APIs
+      }
+    } finally {
+      bulkPhotos.running = false;
+      if (onProgress) onProgress();
+    }
+    rerenderKeepScroll();
+    if (!failed) {
+      toast(added
+        ? `Added stock photos to ${added} item${added === 1 ? '' : 's'}${missed ? ` · ${missed} had no match` : ''}`
+        : navigator.onLine === false ? 'You’re offline — try again when connected.' : 'No stock photos found for those names.', null, 4000);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Item form
   // ---------------------------------------------------------------------------
   function uniq(values) {
@@ -1159,21 +1448,39 @@
       status: 'unlisted', listPrice: 0, platform: state.settings.platforms[0] ? state.settings.platforms[0].name : '',
       listedDate: '', notes: '', photo: '',
     };
-    let photo = it.photo || '';
+    // Photo state: what will be saved, plus the stock-photo candidates on offer.
+    const ph = {
+      photo: it.photo || '',
+      source: it.photo ? (it.photoSource === 'stock' ? 'stock' : 'user') : '',
+      credit: it.photoCredit || null,
+      results: [],
+      selected: -1,        // index of the stock candidate being shown, -1 = none
+      pending: null,       // download of the chosen candidate
+      cleared: false,      // user chose "no photo": stop auto-picking
+      lastQuery: '',
+      searching: false,
+    };
+    const autoPhoto = !existing || !existing.photo; // only auto-pick when there's no photo yet
     const sold = existing && isSold(existing);
     const html = `
       <form class="form" id="item-form" novalidate>
-        <div class="field full photo-pick">
-          <span class="thumb" id="ph-prev">${existing && photo ? `<img alt="" data-photo="${esc(existing.id)}">` : '📷'}</span>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <label class="btn" for="ph-in" style="min-height:40px">${photo ? 'Change photo' : 'Add photo'}</label>
-            <button type="button" class="btn danger" id="ph-rm" style="min-height:40px" ${photo ? '' : 'hidden'}>Remove</button>
-          </div>
-          <input type="file" id="ph-in" accept="image/*">
-        </div>
         <div class="field full">
           <label for="f-name">Item name *</label>
           <input id="f-name" name="name" required maxlength="200" autocomplete="off" autocapitalize="sentences" value="${esc(it.name)}" placeholder="e.g. Nike Air Max 90, size 10">
+        </div>
+        <div class="field full photo-field">
+          <span class="label">Photo</span>
+          <div class="photo-main">
+            <div class="photo-prev" id="ph-prev"></div>
+            <div class="photo-actions">
+              <label class="btn sm" for="ph-in">${icon('camera')}<span>Your photo</span></label>
+              <button type="button" class="btn sm" id="ph-find">${icon('search')}Stock photo</button>
+              <button type="button" class="btn sm danger" id="ph-rm" hidden>Remove</button>
+              <input type="file" id="ph-in" accept="image/*">
+            </div>
+          </div>
+          <div class="stock-strip" id="ph-strip" role="group" aria-label="Stock photo choices" hidden></div>
+          <div class="photo-note" id="ph-note" aria-live="polite"></div>
         </div>
         <div class="field">
           <label for="f-cat">Category</label>
@@ -1232,27 +1539,130 @@
       const lp = $('#f-list', body);
       if (lp && status) lp.addEventListener('input', () => { if (parseMoney(lp.value) > 0) status.value = 'listed'; syncPlat(); });
 
+      // ---- photo picker -------------------------------------------------------
+      const prevEl = $('#ph-prev', body);
+      const strip = $('#ph-strip', body);
+      const note = (t) => { $('#ph-note', body).textContent = t || ''; };
+      const showImg = (el, src) => {
+        el.textContent = '';
+        const img = document.createElement('img');
+        img.alt = '';
+        img.decoding = 'async';
+        img.referrerPolicy = 'no-referrer';
+        img.src = src;
+        el.appendChild(img);
+        return img;
+      };
+      const renderPreview = () => {
+        const cand = ph.selected >= 0 ? ph.results[ph.selected] : null;
+        if (cand) showImg(prevEl, cand.thumb);
+        else if (ph.photo) showImg(prevEl, ph.photo);
+        else prevEl.innerHTML = icon('image');
+        const isStock = cand || (ph.photo && ph.source === 'stock');
+        if (isStock) prevEl.insertAdjacentHTML('beforeend', '<span class="badge stock">Stock</span>');
+        prevEl.classList.toggle('has', !!(cand || ph.photo));
+        $('#ph-rm', body).hidden = !(cand || ph.photo);
+      };
+      const renderStrip = () => {
+        strip.textContent = '';
+        if (ph.searching) {
+          strip.hidden = false;
+          for (let k = 0; k < 4; k++) strip.insertAdjacentHTML('beforeend', '<span class="stock-opt loading" aria-hidden="true"></span>');
+          return;
+        }
+        strip.hidden = !ph.results.length;
+        ph.results.forEach((r, i) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'stock-opt';
+          b.dataset.i = String(i);
+          b.setAttribute('aria-pressed', String(i === ph.selected));
+          b.setAttribute('aria-label', `Stock photo ${i + 1}`);
+          showImg(b, r.thumb).loading = 'lazy';
+          strip.appendChild(b);
+        });
+        if (ph.results.length) {
+          strip.insertAdjacentHTML('beforeend',
+            `<button type="button" class="stock-opt none" data-i="-1" aria-pressed="${ph.selected < 0 && !ph.photo}">None</button>`);
+        }
+      };
+      let pickToken = 0;
+      const choose = (i, auto) => {
+        const token = ++pickToken;
+        if (i < 0) {
+          ph.selected = -1; ph.photo = ''; ph.source = ''; ph.credit = null; ph.cleared = true; ph.pending = null;
+          renderPreview(); renderStrip();
+          if (!auto) sheetDirty = true;
+          return;
+        }
+        const r = ph.results[i];
+        ph.selected = i; ph.cleared = false;
+        renderPreview(); renderStrip();
+        if (!auto) sheetDirty = true;
+        ph.pending = stock.toDataURL(r.thumb).then((url) => {
+          if (token !== pickToken) return;
+          ph.photo = url; ph.source = 'stock'; ph.credit = r.credit;
+        }).catch(() => {
+          if (token !== pickToken) return;
+          ph.selected = -1;
+          renderPreview(); renderStrip();
+          note('Couldn’t download that photo — pick another.');
+        });
+      };
+      let searchToken = 0;
+      const search = async (auto) => {
+        // The debounced call can land after the sheet closed (saved right after typing).
+        const nameInput = $('#f-name', body);
+        if (!nameInput || !document.contains(prevEl)) return;
+        const name = nameInput.value.trim();
+        const q = stock.cleanQuery(name);
+        if (q.length < 3) { if (!auto) note('Type the item name first.'); return; }
+        if (auto && q === ph.lastQuery) return;
+        ph.lastQuery = q;
+        const token = ++searchToken;
+        ph.searching = true; renderStrip(); note('Looking for stock photos…');
+        const results = await stock.search(name);
+        if (token !== searchToken || !document.contains(prevEl)) return;
+        ph.searching = false;
+        const keepUser = ph.source === 'user';
+        ph.results = results;
+        ph.selected = -1;
+        if (!results.length) {
+          renderStrip(); renderPreview();
+          note(navigator.onLine === false ? 'You’re offline — can’t search stock photos right now.' : 'No stock photo found for this name.');
+          return;
+        }
+        note('Stock photos for “' + q + '” — tap one to use it.');
+        // Auto-pick the best match unless the user has their own photo or chose "None".
+        if (!keepUser && !ph.cleared && (auto ? autoPhoto || ph.source === 'stock' : !ph.photo)) choose(0, auto);
+        else { renderStrip(); renderPreview(); }
+      };
+      renderPreview();
+      strip.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-i]');
+        if (b) choose(+b.dataset.i, false);
+      });
+      $('#ph-find', body).addEventListener('click', () => search(false));
       $('#ph-in', body).addEventListener('change', async (e) => {
         const f = e.target.files && e.target.files[0];
+        e.target.value = '';
         if (!f) return;
         try {
-          photo = await resizeImage(f, 360, 0.72);
-          setPreview($('#ph-prev', body), photo);
-          $('#ph-rm', body).hidden = false;
-          $('label[for="ph-in"]', body).textContent = 'Change photo';
+          const url = await resizeImage(f, 420, 0.78);
+          pickToken++;
+          Object.assign(ph, { photo: url, source: 'user', credit: null, selected: -1, pending: null, cleared: false });
+          renderPreview(); renderStrip(); note('');
           sheetDirty = true;
         } catch (err) {
           toast('Could not read that image.');
         }
-        e.target.value = '';
       });
-      $('#ph-rm', body).addEventListener('click', () => {
-        photo = '';
-        setPreview($('#ph-prev', body), '');
-        $('#ph-rm', body).hidden = true;
-        $('label[for="ph-in"]', body).textContent = 'Add photo';
-        sheetDirty = true;
-      });
+      $('#ph-rm', body).addEventListener('click', () => { choose(-1, false); note(''); });
+      if (autoPhoto) {
+        const nameEl = $('#f-name', body);
+        nameEl.addEventListener('input', debounce(() => { if (!ph.cleared && ph.source !== 'user') search(true); }, 850));
+        if (nameEl.value.trim()) search(true);
+      }
 
       guardSubmit(form, async () => {
         const name = $('#f-name', body).value.trim();
@@ -1263,6 +1673,8 @@
         if (listPrice == null || listPrice < 0) return fieldError('#f-list', 'Enter a valid price.');
         const pdate = $('#f-pdate', body).value || '';
         if (sold && pdate && pdate > existing.sale.date) return fieldError('#f-pdate', 'Purchase date is after the sale date.');
+        // A stock photo still downloading: give it a moment, then save with whatever we have.
+        if (ph.pending) await Promise.race([ph.pending, new Promise((r) => setTimeout(r, 10000))]);
         const newStatus = sold ? 'sold' : status.value;
         const platform = sold ? it.platform : $('#f-plat', body).value;
         const rec = {
@@ -1276,13 +1688,16 @@
           listPrice,
           platform,
           listedDate: newStatus === 'listed' ? (it.status === 'listed' && it.listedDate ? it.listedDate : todayISO()) : it.listedDate || '',
+          photo: ph.photo,
+          photoSource: ph.photo ? ph.source || 'user' : '',
+          photoCredit: ph.photo && ph.source === 'stock' ? ph.credit : null,
           notes: $('#f-notes', body).value.trim(),
-          photo,
           updatedAt: Date.now(),
         };
         if (existing) {
           const prev = Object.assign({}, existing);
           Object.assign(existing, rec);
+          existing.photoCredit = normalizeItem(existing).photoCredit;
           if (!(await save('items', existing))) { Object.assign(existing, prev); return; }
           sheetDirty = false;
           rerenderKeepScroll();
@@ -1376,7 +1791,7 @@
           <span class="hint" id="fee-hint"></span>
         </div>
         ${moneyField('s-shipcost', 'Shipping label you paid', s.shipCost)}
-        ${moneyField('s-other', 'Other (packaging, promo…)', s.other)}
+        ${moneyField('s-other', 'Other costs', s.other)}
         <div class="calc" id="s-calc" aria-live="polite"></div>
         <div class="field full"><div class="btn-row" style="margin-top:4px">
           <button type="submit" class="btn good block">${editing ? 'Save sale' : 'Mark as sold'}</button>
@@ -1406,7 +1821,7 @@
         const rate = p ? `${p.pct}%${p.fixed ? ' + ' + money(p.fixed) : ''}` : '';
         g('#fee-hint').innerHTML = feesManual
           ? `Entered manually. <a href="#" id="fee-auto">Use ${esc(v.platform)} estimate${rate ? ` (${esc(rate)})` : ''}</a>`
-          : p ? `Estimated at ${esc(rate)} of price + shipping. Edit if your fee differs.`
+          : p ? `Estimated: ${esc(p.pct + '%')} of price + shipping${p.fixed ? `, plus ${esc(money(p.fixed))}` : ''}. Edit if your fee differs.`
             : `No fee preset for ${esc(v.platform || 'this platform')} — enter the fee (add rates in Settings).`;
         const ok = [v.price, v.shipCharged, v.fees, v.shipCost, v.other].every((x) => x != null);
         if (!ok) { g('#s-calc').innerHTML = '<div><span class="neg">Check the amounts above.</span></div>'; return; }
@@ -1526,15 +1941,28 @@
       </div>`;
     const isiOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    const missingPhotos = state.items.filter((i) => !i.photo).length;
     const html = `
-      ${!standalone ? `<div class="card" style="margin-bottom:16px;background:var(--accent-soft);border-color:transparent;box-shadow:none">
+      ${!standalone ? `<div class="install-card">
         <b>Install on your phone</b>
-        <p style="margin:4px 0 0;font-size:14px">${isiOS
+        <p>${isiOS
           ? 'In Safari, tap the Share button, then “Add to Home Screen”.'
           : 'In your browser menu, choose “Install app” or “Add to Home screen”.'} It opens full-screen and works offline.</p>
         <button class="btn primary" id="install-btn" style="margin-top:10px" ${deferredInstall ? '' : 'hidden'}>Install app</button>
       </div>` : ''}
       <div class="form">
+        <div class="form-section">Appearance</div>
+        <div class="field full">
+          ${segHTMLRaw('theme', [['system', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']], theme.pref())}
+        </div>
+        <div class="form-section">Stock photos</div>
+        <div class="field full">
+          <span class="hint">New items get a photo found from their name (Openverse and Wikipedia, free-licensed images). Fill in the rest here.</span>
+          <button type="button" class="btn" id="ph-bulk" style="margin-top:6px" ${missingPhotos && !bulkPhotos.running ? '' : 'disabled'}>
+            ${bulkPhotos.running ? `Finding photos… ${bulkPhotos.done}/${bulkPhotos.total}` : missingPhotos ? `Find photos for ${missingPhotos} item${missingPhotos === 1 ? '' : 's'} without one` : 'Every item has a photo'}
+          </button>
+        </div>
+        <div class="form-section">General</div>
         <div class="field">
           <label for="set-cur">Currency</label>
           <select id="set-cur">${CURRENCIES.map((c) => `<option ${c === st.currency ? 'selected' : ''}>${c}</option>`).join('')}</select>
@@ -1572,6 +2000,21 @@
 
     openSheet('Settings', html, (body) => {
       const list = $('#plat-list', body);
+      const themeSeg = $('[data-seg="theme"]', body);
+      themeSeg.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-v]');
+        if (!b) return;
+        $$('button', themeSeg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+        theme.set(b.dataset.v);
+      });
+      const bulkBtn = $('#ph-bulk', body);
+      bulkBtn.addEventListener('click', () => {
+        bulkBtn.disabled = true;
+        findMissingPhotos(() => {
+          if (!document.contains(bulkBtn)) return;
+          bulkBtn.textContent = bulkPhotos.running ? `Finding photos… ${bulkPhotos.done}/${bulkPhotos.total}` : 'Done';
+        });
+      });
       $('#plat-add', body).addEventListener('click', () => {
         list.insertAdjacentHTML('beforeend', platRow({ id: uid(), name: '', pct: 0, fixed: 0 }));
         $('.set-row:last-child .p-name', list).focus();
@@ -1862,11 +2305,27 @@
     else if (a === 'demo') loadDemo();
     else if (a === 'show-stale') { ui.inv.filter = 'stale'; ui.inv.limit = PAGE; }
     else if (a === 'more-inv') { ui.inv.limit += PAGE; renderInvList(); }
+    else if (a === 'tip-close') { ls.set('rt:photoTipDone', '1'); renderInvList(); }
+    else if (a === 'bulk-photos') {
+      ls.set('rt:photoTipDone', '1');
+      act.disabled = true;
+      act.textContent = 'Finding…';
+      findMissingPhotos(() => {
+        if (document.contains(act)) act.textContent = bulkPhotos.running ? `${bulkPhotos.done}/${bulkPhotos.total}` : 'Done';
+      });
+    }
     else if (a === 'more-sold') { ui.sold.limit += PAGE; renderSoldList(); }
     else if (a === 'more-exp') { ui.exp.limit += PAGE; renderExpList(); }
   });
   $('#fab').addEventListener('click', () => (ui.route === 'expenses' ? openExpenseForm() : openItemForm()));
   $('#btn-settings').addEventListener('click', openSettings);
+  $('#btn-theme').addEventListener('click', () => theme.set(theme.isDark() ? 'light' : 'dark'));
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onScheme = () => theme.apply();
+    if (mq.addEventListener) mq.addEventListener('change', onScheme); else if (mq.addListener) mq.addListener(onScheme);
+  }
+  theme.apply();
   window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
 
   let deferredInstall = null;
