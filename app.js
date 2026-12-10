@@ -15,6 +15,11 @@
   const pad = (n) => String(n).padStart(2, '0');
   const int = (v) => (Number.isFinite(+v) ? Math.round(+v) : 0);
   const sum = (arr, fn) => arr.reduce((t, x) => t + fn(x), 0);
+  // localStorage can throw (e.g. Safari with all cookies blocked): never let that break the app.
+  const ls = {
+    get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  };
 
   function uid() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -67,19 +72,27 @@
     } catch (e) { return '$'; }
   }
   /** Parse a user-entered amount into cents. '' -> 0. Invalid -> null. */
+  const localeDecimalIsComma = (() => {
+    try { return (new Intl.NumberFormat().formatToParts(1.5).find((p) => p.type === 'decimal') || {}).value === ','; }
+    catch (e) { return false; }
+  })();
   function parseMoney(v) {
-    let s = String(v == null ? '' : v).trim();
+    let s = String(v == null ? '' : v).replace(/[\s\u00a0\u202f']/g, '');
     if (!s) return 0;
     s = s.replace(/[^\d.,-]/g, '');
-    if (s.includes(',') && !s.includes('.')) {
-      // "12,50" -> decimal comma; "1,250" -> thousands separator
-      s = /,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
-    } else {
-      s = s.replace(/,/g, '');
+    const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
+    if (lc >= 0 && ld >= 0) {
+      // Both separators: whichever comes last is the decimal point ("1.234,56" / "1,234.56").
+      s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+    } else if (lc >= 0) {
+      // "12,50" -> decimal comma; "1,250" / "1,250,000" -> thousands separators
+      s = /^-?\d*,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+    } else if (/^-?\d{1,3}(\.\d{3})+$/.test(s) && (localeDecimalIsComma || (s.match(/\./g) || []).length > 1)) {
+      // "1.250" in a decimal-comma locale, or "1.234.567" anywhere -> thousands dots
+      s = s.replace(/\./g, '');
     }
-    const n = Number(s);
-    if (!Number.isFinite(n) || s === '' || s === '-' || s === '.') return null;
-    return Math.round(n * 100);
+    if (!/^-?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
+    return Math.round(Number(s) * 100);
   }
   const moneyInput = (c) => (c ? (c / 100).toFixed(2) : '');
   const pct = (x) => (x == null || !Number.isFinite(x) ? '—' : `${Math.round(x * 100)}%`);
@@ -127,7 +140,13 @@
     async open() {
       if (!('indexedDB' in window)) { this.fallback = true; return; }
       try {
-        this.db = await new Promise((resolve, reject) => {
+        await this._openDb();
+      } catch (e) {
+        this.fallback = true;
+      }
+    },
+    async _openDb() {
+      const db = await new Promise((resolve, reject) => {
           const req = indexedDB.open('reseller-tracker', 1);
           req.onupgradeneeded = () => {
             const db = req.result;
@@ -139,13 +158,29 @@
           req.onerror = () => reject(req.error);
           req.onblocked = () => reject(new Error('blocked'));
         });
+      // The browser can close the connection (iOS does when the app is backgrounded): reopen lazily.
+      db.onclose = () => { if (this.db === db) this.db = null; };
+      db.onversionchange = () => { db.close(); if (this.db === db) this.db = null; };
+      this.db = db;
+      return db;
+    },
+    async _tx(name, mode, fn) {
+      if (!this.db) await this._openDb();
+      try {
+        return await this._run(name, mode, fn);
       } catch (e) {
-        this.fallback = true;
+        if (e && e.name === 'InvalidStateError') {
+          this.db = null;
+          await this._openDb();
+          return this._run(name, mode, fn);
+        }
+        throw e;
       }
     },
-    _tx(name, mode, fn) {
+    _run(name, mode, fn) {
       return new Promise((resolve, reject) => {
-        const tx = this.db.transaction(name, mode);
+        let tx;
+        try { tx = this.db.transaction(name, mode); } catch (e) { reject(e); return; }
         const os = tx.objectStore(name);
         let out;
         const r = fn(os);
@@ -157,13 +192,13 @@
     },
     async getAll(name) {
       if (this.fallback) {
-        try { return JSON.parse(localStorage.getItem('rt:' + name) || '[]'); } catch (e) { return []; }
+        try { return JSON.parse(ls.get('rt:' + name) || '[]'); } catch (e) { return []; }
       }
       return (await this._tx(name, 'readonly', (os) => os.getAll())) || [];
     },
     _saveFallback(name) {
       const data = name === 'meta' ? [{ key: 'settings', value: state.settings }] : state[name];
-      localStorage.setItem('rt:' + name, JSON.stringify(data));
+      window.localStorage.setItem('rt:' + name, JSON.stringify(data)); // throws when full -> caller reports it
     },
     async put(name, rec) {
       if (this.fallback) return this._saveFallback(name);
@@ -172,6 +207,10 @@
     async del(name, id) {
       if (this.fallback) return this._saveFallback(name);
       return this._tx(name, 'readwrite', (os) => os.delete(id));
+    },
+    async putMany(name, recs) {
+      if (this.fallback) return this._saveFallback(name);
+      return this._tx(name, 'readwrite', (os) => { recs.forEach((r) => os.put(r)); });
     },
     async replaceAll(name, recs) {
       if (this.fallback) return this._saveFallback(name);
@@ -183,20 +222,32 @@
   };
 
   let persistRequested = false;
+  // Every write resolves to true/false. On false an error toast is already showing and the
+  // caller must roll back its in-memory change and NOT show a success message.
   async function save(name, rec) {
+    return saveMany(name, [rec]);
+  }
+  async function saveMany(name, recs) {
     try {
-      await store.put(name, rec);
+      if (recs.length === 1) await store.put(name, recs[0]);
+      else await store.putMany(name, recs);
       if (!persistRequested && navigator.storage && navigator.storage.persist) {
         persistRequested = true;
         navigator.storage.persist().catch(() => {});
       }
+      return true;
     } catch (e) {
       console.error(e);
-      toast('Could not save — storage may be full.');
+      saveFailed();
+      return false;
     }
   }
   async function remove(name, id) {
-    try { await store.del(name, id); } catch (e) { console.error(e); toast('Could not delete.'); }
+    try { await store.del(name, id); return true; }
+    catch (e) { console.error(e); saveFailed(); return false; }
+  }
+  function saveFailed() {
+    toast('Couldn’t save — your device storage may be full. Export a backup in Settings.', null, 8000);
   }
   const saveSettings = () => save('meta', { key: 'settings', value: state.settings });
 
@@ -212,8 +263,12 @@
       fees: int(s.fees),
       shipCost: int(s.shipCost),
       other: int(s.other),
+      feesAuto: s.feesAuto === true,
     };
   }
+  // Only plain base64 raster data URLs: anything else could smuggle markup into the page.
+  const isSafePhoto = (p) =>
+    typeof p === 'string' && p.length < 3e6 && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(p);
   function normalizeItem(o) {
     o = o || {};
     let status = ['unlisted', 'listed', 'sold'].includes(o.status) ? o.status : 'unlisted';
@@ -231,7 +286,7 @@
       platform: str(o.platform, 80),
       listedDate: isISODate(o.listedDate) ? o.listedDate : '',
       notes: str(o.notes, 4000),
-      photo: typeof o.photo === 'string' && o.photo.startsWith('data:image/') ? o.photo : '',
+      photo: isSafePhoto(o.photo) ? o.photo : '',
       sale: status === 'sold' ? normalizeSale(o.sale) : null,
       createdAt: int(o.createdAt) || Date.now(),
       updatedAt: int(o.updatedAt) || Date.now(),
@@ -304,14 +359,15 @@
     const t = todayISO();
     const d = new Date();
     switch (period) {
-      case 'month': return { start: isoOf(new Date(d.getFullYear(), d.getMonth(), 1)), end: '9999-12-31' };
+      case 'month':
+        return { start: isoOf(new Date(d.getFullYear(), d.getMonth(), 1)), end: isoOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)) };
       case 'lastmonth':
         return {
           start: isoOf(new Date(d.getFullYear(), d.getMonth() - 1, 1)),
           end: isoOf(new Date(d.getFullYear(), d.getMonth(), 0)),
         };
-      case '30d': return { start: addDays(t, -29), end: '9999-12-31' };
-      case 'year': return { start: `${d.getFullYear()}-01-01`, end: '9999-12-31' };
+      case '30d': return { start: addDays(t, -29), end: t };
+      case 'year': return { start: `${d.getFullYear()}-01-01`, end: `${d.getFullYear()}-12-31` };
       default: return null;
     }
   }
@@ -321,12 +377,13 @@
   // ---------------------------------------------------------------------------
   // UI state + routing
   // ---------------------------------------------------------------------------
+  const PAGE = 100; // rows rendered per list before "Show more"
   const ui = {
     route: 'dashboard',
-    dashPeriod: localStorage.getItem('rt:dashPeriod') || '30d',
-    inv: { filter: 'all', q: '', sort: 'newest' },
-    sold: { period: 'all', q: '', sort: 'recent' },
-    exp: { period: 'all', q: '' },
+    dashPeriod: ls.get('rt:dashPeriod') || '30d',
+    inv: { filter: 'all', q: '', sort: 'newest', limit: PAGE },
+    sold: { period: 'all', q: '', sort: 'recent', limit: PAGE },
+    exp: { period: 'all', q: '', limit: PAGE },
   };
   const ROUTES = {
     dashboard: { title: 'Dashboard', render: renderDashboard },
@@ -351,6 +408,7 @@
     });
     $('#fab').setAttribute('aria-label', ui.route === 'expenses' ? 'Add expense' : 'Add item');
     r.render();
+    hydratePhotos(view);
   }
   function rerenderKeepScroll() {
     const y = window.scrollY;
@@ -366,16 +424,33 @@
   function bindSeg(name, fn) {
     const el = $(`[data-seg="${name}"]`, view);
     if (!el) return;
+    // On narrow phones the strip scrolls sideways: keep the selected option visible.
+    const reveal = () => {
+      const p = $('[aria-pressed="true"]', el);
+      if (p && el.scrollWidth > el.clientWidth) el.scrollLeft = p.offsetLeft - (el.clientWidth - p.offsetWidth) / 2;
+    };
+    reveal();
     el.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-v]');
       if (!b) return;
       $$('button', el).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       fn(b.dataset.v);
+      if (document.contains(el)) reveal(); // (the dashboard re-renders and re-binds its own strip)
     });
   }
+  function debounce(fn, ms) {
+    let t;
+    return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  }
+  function moreButton(shown, total, act) {
+    return shown < total
+      ? `<button class="btn block" data-act="${act}" style="margin-top:4px">Show ${Math.min(PAGE, total - shown)} more (${total - shown} left)</button>`
+      : '';
+  }
 
+  // Photos are attached after rendering (hydratePhotos) so big data URLs never pass through HTML strings.
   function thumbHTML(it) {
-    if (it.photo) return `<span class="thumb"><img src="${it.photo}" alt=""></span>`;
+    if (it.photo) return `<span class="thumb"><img alt="" data-photo="${esc(it.id)}" decoding="async"></span>`;
     const ch = (it.name || '?').trim().charAt(0).toUpperCase() || '?';
     return `<span class="thumb" aria-hidden="true">${esc(ch)}</span>`;
   }
@@ -476,7 +551,7 @@
 
     bindSeg('dash-period', (v) => {
       ui.dashPeriod = v;
-      localStorage.setItem('rt:dashPeriod', v);
+      ls.set('rt:dashPeriod', v);
       rerenderKeepScroll();
     });
     drawMonthlyChart();
@@ -629,6 +704,28 @@
     </button>`;
   }
 
+  function hydratePhotos(root) {
+    const imgs = $$('img[data-photo]', root);
+    if (!imgs.length) return;
+    const byId = new Map(state.items.map((i) => [i.id, i]));
+    imgs.forEach((img) => {
+      const it = byId.get(img.dataset.photo);
+      if (it && isSafePhoto(it.photo)) img.src = it.photo;
+      img.removeAttribute('data-photo');
+    });
+  }
+  function setPreview(el, photo) {
+    el.textContent = '';
+    if (photo) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = photo;
+      el.appendChild(img);
+    } else {
+      el.textContent = '📷';
+    }
+  }
+
   function matches(q, ...fields) {
     if (!q) return true;
     const hay = fields.join(' ').toLowerCase();
@@ -652,9 +749,9 @@
       <div id="inv-summary" class="list-summary"></div>
       <div id="inv-list" class="list"></div>`;
     $('#inv-sort').value = s.sort;
-    bindSeg('inv-filter', (v) => { s.filter = v; renderInvList(); });
-    $('#inv-q').addEventListener('input', (e) => { s.q = e.target.value; renderInvList(); });
-    $('#inv-sort').addEventListener('change', (e) => { s.sort = e.target.value; renderInvList(); });
+    bindSeg('inv-filter', (v) => { s.filter = v; s.limit = PAGE; renderInvList(); });
+    $('#inv-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderInvList(); }, 150));
+    $('#inv-sort').addEventListener('change', (e) => { s.sort = e.target.value; s.limit = PAGE; renderInvList(); });
     renderInvList();
   }
 
@@ -678,11 +775,12 @@
     $('#inv-summary').innerHTML = `<span>${list.length} item${list.length === 1 ? '' : 's'}</span>
       <span class="num">${money(sum(list, (i) => i.cost))} cost · ${money(sum(list, (i) => (i.status === 'listed' ? i.listPrice : 0)))} listed</span>`;
     $('#inv-list').innerHTML = list.length
-      ? list.map(invRowHTML).join('')
+      ? list.slice(0, s.limit).map(invRowHTML).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-inv')
       : total
         ? `<div class="empty"><p>No items match.</p></div>`
         : `<div class="empty"><h3>No inventory yet</h3><p>Tap + to add something you bought to resell.</p>
            <button class="btn primary" data-act="add-item">Add item</button></div>`;
+    hydratePhotos($('#inv-list'));
   }
 
   // ---------------------------------------------------------------------------
@@ -718,9 +816,9 @@
       <div id="sold-summary" class="list-summary"></div>
       <div id="sold-list" class="list"></div>`;
     $('#sold-sort').value = s.sort;
-    bindSeg('sold-period', (v) => { s.period = v; renderSoldList(); });
-    $('#sold-q').addEventListener('input', (e) => { s.q = e.target.value; renderSoldList(); });
-    $('#sold-sort').addEventListener('change', (e) => { s.sort = e.target.value; renderSoldList(); });
+    bindSeg('sold-period', (v) => { s.period = v; s.limit = PAGE; renderSoldList(); });
+    $('#sold-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderSoldList(); }, 150));
+    $('#sold-sort').addEventListener('change', (e) => { s.sort = e.target.value; s.limit = PAGE; renderSoldList(); });
     renderSoldList();
   }
 
@@ -742,11 +840,12 @@
     $('#sold-summary').innerHTML = `<span>${list.length} sale${list.length === 1 ? '' : 's'} · ${money(sum(list, saleRevenue))}</span>
       <span class="num">Profit <b class="${toneClass(profit)}">${money(profit)}</b></span>`;
     $('#sold-list').innerHTML = list.length
-      ? list.map(soldRowHTML).join('')
+      ? list.slice(0, s.limit).map(soldRowHTML).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-sold')
       : all.length
         ? `<div class="empty"><p>No sales match.</p></div>`
         : `<div class="empty"><h3>No sales yet</h3><p>Open an item in Inventory and tap “Mark as sold”.</p>
            <a class="btn" href="#inventory">Go to inventory</a></div>`;
+    hydratePhotos($('#sold-list'));
   }
 
   // ---------------------------------------------------------------------------
@@ -762,8 +861,8 @@
       <div id="exp-summary" class="list-summary"></div>
       <div id="exp-cats"></div>
       <div id="exp-list" class="list"></div>`;
-    bindSeg('exp-period', (v) => { s.period = v; renderExpList(); });
-    $('#exp-q').addEventListener('input', (e) => { s.q = e.target.value; renderExpList(); });
+    bindSeg('exp-period', (v) => { s.period = v; s.limit = PAGE; renderExpList(); });
+    $('#exp-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderExpList(); }, 150));
     renderExpList();
   }
 
@@ -783,14 +882,14 @@
           .map(([c, v]) => `<tr><td>${esc(c)}</td><td class="r num">${money(v)}</td></tr>`).join('')}</tbody></table></div>`
       : '';
     $('#exp-list').innerHTML = list.length
-      ? list.map((e) => `<button class="row" data-exp="${esc(e.id)}">
+      ? list.slice(0, s.limit).map((e) => `<button class="row" data-exp="${esc(e.id)}">
           <span class="thumb" aria-hidden="true">${esc((e.category || '?').charAt(0).toUpperCase())}</span>
           <span class="row-main">
             <span class="row-title" style="display:block">${esc(e.description || e.category)}</span>
             <span class="row-sub" style="display:block">${esc(fmtDate(e.date))} · ${esc(e.category)}</span>
           </span>
           <span class="row-end"><span class="big num" style="display:block">${money(e.amount)}</span></span>
-        </button>`).join('')
+        </button>`).join('') + moreButton(Math.min(s.limit, list.length), list.length, 'more-exp')
       : state.expenses.length
         ? `<div class="empty"><p>No expenses match.</p></div>`
         : `<div class="empty"><h3>No expenses yet</h3><p>Track supplies, mileage, subscriptions and other costs so your net profit is real.</p>
@@ -821,6 +920,7 @@
     sheetBody = fresh;
     sheetBody.addEventListener('input', () => { sheetDirty = true; });
     sheetBody.innerHTML = html;
+    hydratePhotos(sheetBody);
     sheetBody.scrollTop = 0;
     sheet.hidden = false;
     backdrop.hidden = false;
@@ -841,6 +941,36 @@
     if (!fromPop && history.state && history.state.sheet) history.back();
     if (sheetReturnFocus && document.contains(sheetReturnFocus)) sheetReturnFocus.focus({ preventScroll: true });
   }
+  /** Close the sheet after a successful save, optionally switching tab, without racing history.back(). */
+  function finishSheet(hash) {
+    sheetDirty = false;
+    if (!hash || hash === '#' + ui.route) {
+      closeSheet();
+      rerenderKeepScroll();
+      return;
+    }
+    const hadEntry = history.state && history.state.sheet;
+    closeSheet(true);
+    // Turn the sheet's own history entry into the destination tab.
+    if (hadEntry) history.replaceState(null, '', hash);
+    else history.pushState(null, '', hash);
+    route();
+    window.scrollTo(0, 0);
+  }
+  /** Run an async submit handler once at a time (no double-tap duplicates). */
+  function guardSubmit(form, handler) {
+    let busy = false;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      busy = true;
+      const btns = $$('button', form);
+      btns.forEach((b) => { b.disabled = true; });
+      try { await handler(e); }
+      finally { busy = false; btns.forEach((b) => { b.disabled = false; }); }
+    });
+  }
+
   window.addEventListener('popstate', () => {
     if (sheetIsOpen) {
       if (sheetDirty && !confirm('Discard unsaved changes?')) {
@@ -954,18 +1084,20 @@
           const copy = Object.assign({}, it, { id: uid(), createdAt: Date.now(), updatedAt: Date.now(), sale: null });
           if (copy.status === 'sold') copy.status = 'unlisted';
           state.items.push(copy);
-          await save('items', copy);
+          if (!(await save('items', copy))) { state.items.pop(); return; }
           rerenderKeepScroll();
           openItemForm(copy.id);
           toast('Duplicated — edit the copy');
         } else if (a === 'unsell') {
           if (!confirm('Move this item back to inventory? The sale details will be removed.')) return;
           const prevSale = it.sale;
+          const prevStatus = it.status;
           it.status = 'listed'; it.sale = null; it.updatedAt = Date.now();
-          await save('items', it);
-          closeSheet(); rerenderKeepScroll();
+          if (!(await save('items', it))) { it.status = prevStatus; it.sale = prevSale; return; }
+          finishSheet();
           toast('Moved back to inventory', async () => {
-            it.status = 'sold'; it.sale = prevSale; await save('items', it); rerenderKeepScroll();
+            it.status = 'sold'; it.sale = prevSale;
+            if (await save('items', it)) rerenderKeepScroll();
           });
         } else if (a === 'delete') deleteItem(it);
       });
@@ -973,14 +1105,14 @@
   }
 
   async function deleteItem(it) {
+    const before = state.items;
     state.items = state.items.filter((i) => i.id !== it.id);
-    await remove('items', it.id);
-    closeSheet();
-    rerenderKeepScroll();
+    if (!(await remove('items', it.id))) { state.items = before; return; }
+    finishSheet();
     toast(`Deleted “${it.name.length > 28 ? it.name.slice(0, 27) + '…' : it.name}”`, async () => {
       state.items.push(it);
-      await save('items', it);
-      rerenderKeepScroll();
+      if (await save('items', it)) rerenderKeepScroll();
+      else state.items = state.items.filter((i) => i !== it);
     });
   }
 
@@ -1018,7 +1150,7 @@
     const html = `
       <form class="form" id="item-form" novalidate>
         <div class="field full photo-pick">
-          <span class="thumb" id="ph-prev">${photo ? `<img src="${photo}" alt="">` : '📷'}</span>
+          <span class="thumb" id="ph-prev">${existing && photo ? `<img alt="" data-photo="${esc(existing.id)}">` : '📷'}</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <label class="btn" for="ph-in" style="min-height:40px">${photo ? 'Change photo' : 'Add photo'}</label>
             <button type="button" class="btn danger" id="ph-rm" style="min-height:40px" ${photo ? '' : 'hidden'}>Remove</button>
@@ -1091,7 +1223,7 @@
         if (!f) return;
         try {
           photo = await resizeImage(f, 360, 0.72);
-          $('#ph-prev', body).innerHTML = `<img src="${photo}" alt="">`;
+          setPreview($('#ph-prev', body), photo);
           $('#ph-rm', body).hidden = false;
           $('label[for="ph-in"]', body).textContent = 'Change photo';
           sheetDirty = true;
@@ -1102,20 +1234,21 @@
       });
       $('#ph-rm', body).addEventListener('click', () => {
         photo = '';
-        $('#ph-prev', body).textContent = '📷';
+        setPreview($('#ph-prev', body), '');
         $('#ph-rm', body).hidden = true;
         $('label[for="ph-in"]', body).textContent = 'Add photo';
         sheetDirty = true;
       });
 
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
+      guardSubmit(form, async () => {
         const name = $('#f-name', body).value.trim();
         const cost = parseMoney($('#f-cost', body).value);
         const listPrice = lp ? parseMoney(lp.value) : it.listPrice;
         if (!name) return fieldError('#f-name', 'Give the item a name.');
         if (cost == null || cost < 0) return fieldError('#f-cost', 'Enter a valid cost.');
         if (listPrice == null || listPrice < 0) return fieldError('#f-list', 'Enter a valid price.');
+        const pdate = $('#f-pdate', body).value || '';
+        if (sold && pdate && pdate > existing.sale.date) return fieldError('#f-pdate', 'Purchase date is after the sale date.');
         const newStatus = sold ? 'sold' : status.value;
         const platform = sold ? it.platform : $('#f-plat', body).value;
         const rec = {
@@ -1123,7 +1256,7 @@
           category: $('#f-cat', body).value.trim(),
           sku: $('#f-sku', body).value.trim(),
           cost,
-          purchaseDate: $('#f-pdate', body).value || '',
+          purchaseDate: pdate,
           source: $('#f-src', body).value.trim(),
           status: newStatus,
           listPrice,
@@ -1134,23 +1267,27 @@
           updatedAt: Date.now(),
         };
         if (existing) {
+          const prev = Object.assign({}, existing);
           Object.assign(existing, rec);
-          await save('items', existing);
+          if (!(await save('items', existing))) { Object.assign(existing, prev); return; }
           sheetDirty = false;
           rerenderKeepScroll();
           openItem(existing.id);
           toast('Saved');
         } else {
           const qty = Math.max(1, Math.min(200, int($('#f-qty', body).value) || 1));
+          const now = Date.now();
+          const added = [];
           for (let k = 0; k < qty; k++) {
-            const item = normalizeItem(Object.assign({}, rec, { id: uid(), createdAt: Date.now() + k, sale: null }));
-            state.items.push(item);
-            await save('items', item);
+            added.push(normalizeItem(Object.assign({}, rec, { id: uid(), createdAt: now + k, sale: null })));
           }
-          sheetDirty = false;
-          closeSheet();
-          if (ui.route !== 'inventory') location.hash = '#inventory';
-          else rerenderKeepScroll();
+          state.items.push(...added);
+          if (!(await saveMany('items', added))) {
+            const ids = new Set(added.map((i) => i.id));
+            state.items = state.items.filter((i) => !ids.has(i.id));
+            return;
+          }
+          finishSheet('#inventory');
           toast(qty > 1 ? `Added ${qty} items` : 'Added to inventory');
         }
       });
@@ -1198,7 +1335,8 @@
       platform: it.platform || (state.settings.platforms[0] ? state.settings.platforms[0].name : ''),
       price: it.listPrice || 0, shipCharged: 0, fees: 0, shipCost: 0, other: 0,
     };
-    let feesManual = editing;
+    // Fees follow the platform estimate unless the user typed their own.
+    let feesManual = editing && !(it.sale.feesAuto || it.sale.fees === estimateFees(it.sale.platform, it.sale.price, it.sale.shipCharged));
     if (!editing) s.fees = estimateFees(s.platform, s.price, s.shipCharged);
 
     const html = `
@@ -1206,7 +1344,7 @@
       <form class="form" id="sale-form" novalidate>
         <div class="field">
           <label for="s-date">Date sold</label>
-          <input id="s-date" type="date" value="${esc(s.date)}">
+          <input id="s-date" type="date" value="${esc(s.date)}" ${it.purchaseDate ? `min="${esc(it.purchaseDate)}"` : ''}>
         </div>
         <div class="field">
           <label for="s-plat">Sold on</label>
@@ -1243,14 +1381,15 @@
       const update = () => {
         const v = read();
         const p = platformByName(v.platform);
-        if (!feesManual) {
+        if (!feesManual && p) {
           g('#s-fees').value = moneyInput(estimateFees(v.platform, v.price || 0, v.shipCharged || 0));
           v.fees = parseMoney(g('#s-fees').value);
         }
         const rate = p ? `${p.pct}%${p.fixed ? ' + ' + money(p.fixed) : ''}` : '';
         g('#fee-hint').innerHTML = feesManual
           ? `Entered manually. <a href="#" id="fee-auto">Use ${esc(v.platform)} estimate${rate ? ` (${esc(rate)})` : ''}</a>`
-          : p ? `Estimated at ${esc(rate)} of price + shipping. Edit if your fee differs.` : '';
+          : p ? `Estimated at ${esc(rate)} of price + shipping. Edit if your fee differs.`
+            : `No fee preset for ${esc(v.platform || 'this platform')} — enter the fee (add rates in Settings).`;
         const ok = [v.price, v.shipCharged, v.fees, v.shipCost, v.other].every((x) => x != null);
         if (!ok) { g('#s-calc').innerHTML = '<div><span class="neg">Check the amounts above.</span></div>'; return; }
         const rev = v.price + v.shipCharged;
@@ -1272,22 +1411,22 @@
       });
       update();
 
-      g('#sale-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
+      guardSubmit(g('#sale-form'), async () => {
         const v = read();
         if (v.price == null || v.price < 0) return fieldError('#s-price', 'Enter a valid sale price.');
+        if (it.purchaseDate && v.date < it.purchaseDate) return fieldError('#s-date', `Sale date is before the purchase date (${fmtDate(it.purchaseDate)}).`);
         for (const [k, sel] of [['shipCharged', '#s-shipc'], ['fees', '#s-fees'], ['shipCost', '#s-shipcost'], ['other', '#s-other']]) {
           if (v[k] == null || v[k] < 0) return fieldError(sel, 'Enter a valid amount.');
         }
+        const prev = { status: it.status, sale: it.sale, updatedAt: it.updatedAt };
+        v.feesAuto = !feesManual && !!platformByName(v.platform);
         it.status = 'sold';
         it.sale = normalizeSale(v);
         it.updatedAt = Date.now();
-        await save('items', it);
-        sheetDirty = false;
-        closeSheet();
-        rerenderKeepScroll();
+        if (!(await save('items', it))) { Object.assign(it, prev); return; }
+        finishSheet();
         const p = saleProfit(it);
-        toast(editing ? 'Sale updated' : `Sold! ${signedMoney(p)} profit`);
+        toast(editing ? 'Sale updated' : p >= 0 ? `Sold! ${money(p)} profit` : `Sold — ${money(-p)} loss`);
       });
     });
   }
@@ -1321,8 +1460,7 @@
         </div></div>
       </form>`;
     openSheet(existing ? 'Edit expense' : 'New expense', html, (body) => {
-      $('#exp-form', body).addEventListener('submit', async (e) => {
-        e.preventDefault();
+      guardSubmit($('#exp-form', body), async () => {
         const amount = parseMoney($('#e-amt', body).value);
         if (amount == null || amount <= 0) return fieldError('#e-amt', 'Enter an amount.');
         const rec = normalizeExpense(Object.assign({}, existing || {}, {
@@ -1331,25 +1469,25 @@
           description: $('#e-desc', body).value.trim(),
           amount,
         }));
+        const prev = existing && Object.assign({}, existing);
         if (existing) Object.assign(existing, rec); else state.expenses.push(rec);
-        await save('expenses', existing || rec);
-        sheetDirty = false;
-        closeSheet();
-        if (ui.route !== 'expenses' && !existing) location.hash = '#expenses';
-        else rerenderKeepScroll();
+        if (!(await save('expenses', existing || rec))) {
+          if (existing) Object.assign(existing, prev); else state.expenses = state.expenses.filter((x) => x !== rec);
+          return;
+        }
+        finishSheet(existing ? null : '#expenses');
         toast(existing ? 'Saved' : 'Expense added');
       });
       const del = $('#e-del', body);
       if (del) del.addEventListener('click', async () => {
+        const before = state.expenses;
         state.expenses = state.expenses.filter((e) => e.id !== existing.id);
-        await remove('expenses', existing.id);
-        sheetDirty = false;
-        closeSheet();
-        rerenderKeepScroll();
+        if (!(await remove('expenses', existing.id))) { state.expenses = before; return; }
+        finishSheet();
         toast('Expense deleted', async () => {
           state.expenses.push(existing);
-          await save('expenses', existing);
-          rerenderKeepScroll();
+          if (await save('expenses', existing)) rerenderKeepScroll();
+          else state.expenses = state.expenses.filter((x) => x !== existing);
         });
       });
     });
@@ -1438,9 +1576,10 @@
         for (const row of $$('.set-row', list)) {
           const name = $('.p-name', row).value.trim();
           if (!name) continue;
-          const pctV = Number(String($('.p-pct', row).value).replace(',', '.').replace('%', '')) || 0;
+          const rawPct = String($('.p-pct', row).value).replace(',', '.').replace('%', '').trim();
+          const pctV = rawPct === '' ? 0 : Number(rawPct);
           const fixed = parseMoney($('.p-fixed', row).value);
-          if (pctV < 0 || pctV > 100 || fixed == null || fixed < 0) {
+          if (!Number.isFinite(pctV) || pctV < 0 || pctV > 100 || fixed == null || fixed < 0) {
             toast(`Check the fee for ${name}.`);
             $('.p-pct', row).focus();
             return;
@@ -1448,18 +1587,42 @@
           platforms.push({ id: row.dataset.pid, name, pct: Math.round(pctV * 100) / 100, fixed });
         }
         if (!platforms.length) { toast('Keep at least one platform.'); return; }
+        const names = platforms.map((p) => p.name.toLowerCase());
+        if (new Set(names).size !== names.length) { toast('Two platforms have the same name.'); return; }
         const cur = $('#set-cur', body).value;
-        if (cur !== state.settings.currency) Object.keys(fmtCache).forEach((k) => delete fmtCache[k]);
+        const prevSettings = state.settings;
         state.settings = normalizeSettings({
           currency: cur,
           staleDays: int($('#set-stale', body).value) || 60,
           platforms,
         });
-        await saveSettings();
-        sheetDirty = false;
-        closeSheet();
-        rerenderKeepScroll();
-        toast('Settings saved');
+        // A renamed platform keeps its items and sales: rewrite the name they refer to.
+        const oldNames = new Map(prevSettings.platforms.map((p) => [p.id, p.name]));
+        const renames = new Map();
+        state.settings.platforms.forEach((p) => {
+          const old = oldNames.get(p.id);
+          if (old && old !== p.name) renames.set(old, p.name);
+        });
+        const changed = [];
+        const undoRenames = [];
+        if (renames.size) {
+          state.items.forEach((it) => {
+            const before = { platform: it.platform, sale: it.sale && Object.assign({}, it.sale) };
+            let hit = false;
+            if (renames.has(it.platform)) { it.platform = renames.get(it.platform); hit = true; }
+            if (it.sale && renames.has(it.sale.platform)) { it.sale.platform = renames.get(it.sale.platform); hit = true; }
+            if (hit) { changed.push(it); undoRenames.push([it, before]); }
+          });
+        }
+        const ok = (await saveSettings()) && (!changed.length || (await saveMany('items', changed)));
+        if (!ok) {
+          state.settings = prevSettings;
+          undoRenames.forEach(([it, b]) => { it.platform = b.platform; it.sale = b.sale; });
+          return;
+        }
+        Object.keys(fmtCache).forEach((k) => delete fmtCache[k]);
+        finishSheet();
+        toast(changed.length ? `Settings saved · ${changed.length} item${changed.length === 1 ? '' : 's'} updated` : 'Settings saved');
       });
 
       $('#d-export', body).addEventListener('click', () => {
@@ -1477,9 +1640,9 @@
           const data = JSON.parse(await f.text());
           if (!data || !Array.isArray(data.items) || !Array.isArray(data.expenses)) throw new Error('shape');
           if (!confirm(`Replace all current data with this backup (${data.items.length} items, ${data.expenses.length} expenses)?`)) return;
-          await replaceAllData(data.items.map(normalizeItem), data.expenses.map(normalizeExpense), normalizeSettings(data.settings));
-          sheetDirty = false;
-          closeSheet();
+          if (!(await replaceAllData(dedupe(data.items.map(normalizeItem)), dedupe(data.expenses.map(normalizeExpense)),
+            normalizeSettings(data.settings)))) return;
+          finishSheet();
           toast('Backup restored');
         } catch (err) {
           console.error(err);
@@ -1491,21 +1654,29 @@
       $('#d-demo', body).addEventListener('click', async () => {
         if ((state.items.length || state.expenses.length) &&
             !confirm('Replace your current data with demo data? Export a backup first if you want to keep it.')) return;
-        await loadDemo();
-        sheetDirty = false;
-        closeSheet();
+        if (await loadDemo()) finishSheet();
       });
       $('#d-wipe', body).addEventListener('click', async () => {
         if (!confirm('Erase ALL items, sales and expenses on this device? This cannot be undone.')) return;
-        await replaceAllData([], [], state.settings);
-        sheetDirty = false;
-        closeSheet();
+        if (!(await replaceAllData([], [], state.settings))) return;
+        finishSheet();
         toast('All data erased');
       });
     });
   }
 
+  /** Records with the same id would overwrite each other in storage: give later copies a new id. */
+  function dedupe(recs) {
+    const seen = new Set();
+    return recs.map((r) => {
+      if (seen.has(r.id)) r = Object.assign({}, r, { id: uid() });
+      seen.add(r.id);
+      return r;
+    });
+  }
+
   async function replaceAllData(items, expenses, settings) {
+    const prev = { items: state.items, expenses: state.expenses, settings: state.settings };
     state.items = items;
     state.expenses = expenses;
     state.settings = settings;
@@ -1513,12 +1684,23 @@
     try {
       await store.replaceAll('items', items);
       await store.replaceAll('expenses', expenses);
-      await saveSettings();
+      if (store.fallback) store._saveFallback('meta');
+      else await store.put('meta', { key: 'settings', value: state.settings });
     } catch (e) {
       console.error(e);
-      toast('Could not save — storage may be full.');
+      // Put the previous data back (in memory and, as far as possible, in storage).
+      Object.assign(state, prev);
+      Object.keys(fmtCache).forEach((k) => delete fmtCache[k]);
+      try {
+        await store.replaceAll('items', prev.items);
+        await store.replaceAll('expenses', prev.expenses);
+      } catch (e2) { console.error(e2); }
+      saveFailed();
+      rerenderKeepScroll();
+      return false;
     }
     rerenderKeepScroll();
+    return true;
   }
 
   function download(name, text, type) {
@@ -1598,7 +1780,7 @@
         it.status = 'sold';
         it.sale = normalizeSale({
           date: saleDate, platform, price, shipCharged,
-          fees: estimateFees(platform, price, shipCharged),
+          fees: estimateFees(platform, price, shipCharged), feesAuto: true,
           shipCost: platform === 'Local / Cash' ? 0 : Math.round((4 + rnd() * 10) * 100),
           other: rnd() < 0.3 ? Math.round(rnd() * 300) : 0,
         });
@@ -1614,15 +1796,16 @@
       if (rnd() < 0.6) expenses.push(normalizeExpense({ date: isoOf(new Date(m.getFullYear(), m.getMonth(), 20)), category: 'Mileage / travel', description: 'Sourcing trip', amount: Math.round((8 + rnd() * 25) * 100) }));
     }
     const today2 = todayISO();
-    await replaceAllData(items, expenses.filter((e) => e.date <= today2), state.settings);
+    if (!(await replaceAllData(items, expenses.filter((e) => e.date <= today2), state.settings))) return false;
     toast('Demo data loaded — erase it in Settings');
+    return true;
   }
 
   // ---------------------------------------------------------------------------
   // Toast
   // ---------------------------------------------------------------------------
   let toastTimer = null;
-  function toast(msg, undo) {
+  function toast(msg, undo, ms) {
     const el = $('#toast');
     el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
     el.hidden = false;
@@ -1630,7 +1813,7 @@
       $('button', el).addEventListener('click', () => { el.hidden = true; clearTimeout(toastTimer); undo(); }, { once: true });
     }
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 6000 : 2600);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms || (undo ? 6000 : 2600));
   }
 
   // ---------------------------------------------------------------------------
@@ -1647,7 +1830,10 @@
     if (a === 'add-item') openItemForm();
     else if (a === 'add-expense') openExpenseForm();
     else if (a === 'demo') loadDemo();
-    else if (a === 'show-stale') { ui.inv.filter = 'stale'; }
+    else if (a === 'show-stale') { ui.inv.filter = 'stale'; ui.inv.limit = PAGE; }
+    else if (a === 'more-inv') { ui.inv.limit += PAGE; renderInvList(); }
+    else if (a === 'more-sold') { ui.sold.limit += PAGE; renderSoldList(); }
+    else if (a === 'more-exp') { ui.exp.limit += PAGE; renderExpList(); }
   });
   $('#fab').addEventListener('click', () => (ui.route === 'expenses' ? openExpenseForm() : openItemForm()));
   $('#btn-settings').addEventListener('click', openSettings);
@@ -1670,8 +1856,13 @@
       await loadAll();
     } catch (e) {
       console.error(e);
-      toast('Could not load saved data.');
+      toast('Could not load saved data.', null, 6000);
     }
+    if (store.fallback && ls.get('rt:probe') == null && !ls.set('rt:probe', '1')) {
+      toast('Storage is blocked in this browser — changes won’t be saved.', null, 10000);
+    }
+    // A reload/tab restore while a sheet was open leaves its history entry behind: step off it.
+    if (history.state && history.state.sheet) history.back();
     route();
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
