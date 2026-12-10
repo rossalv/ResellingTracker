@@ -1,6 +1,6 @@
 // Offline support: serve the app shell from cache, refresh it in the background
 // (stale-while-revalidate), so an update reaches users on their next launch.
-const CACHE = 'reseller-tracker-v2';
+const CACHE = 'reseller-tracker-v3';
 const SHELL = [
   './', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
@@ -39,7 +39,8 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(key, { ignoreSearch: true });
-      const network = fetch(req)
+      // Bypass the HTTP cache so a deployed update is fetched, not a stale browser-cached copy.
+      const network = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
         .then(clean)
         .then((res) => {
           if (res && res.ok) cache.put(key, res.clone());

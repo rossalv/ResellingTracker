@@ -67,7 +67,7 @@
   const signedMoney = (c) => (c > 0 ? '+' : '') + money(c);
   function currencySymbol() {
     try {
-      const p = moneyFmt('sym').formatToParts(0).find((x) => x.type === 'currency');
+      const p = moneyFmt('sym', { currencyDisplay: 'narrowSymbol' }).formatToParts(0).find((x) => x.type === 'currency');
       return p ? p.value : '$';
     } catch (e) { return '$'; }
   }
@@ -181,9 +181,8 @@
       return new Promise((resolve, reject) => {
         let tx;
         try { tx = this.db.transaction(name, mode); } catch (e) { reject(e); return; }
-        const os = tx.objectStore(name);
         let out;
-        const r = fn(os);
+        const r = fn(Array.isArray(name) ? tx : tx.objectStore(name));
         if (r) r.onsuccess = () => { out = r.result; };
         tx.oncomplete = () => resolve(out);
         tx.onerror = () => reject(tx.error);
@@ -197,6 +196,7 @@
       return (await this._tx(name, 'readonly', (os) => os.getAll())) || [];
     },
     _saveFallback(name) {
+      if (this.memoryOnly) return; // storage blocked: keep working for this session only
       const data = name === 'meta' ? [{ key: 'settings', value: state.settings }] : state[name];
       window.localStorage.setItem('rt:' + name, JSON.stringify(data)); // throws when full -> caller reports it
     },
@@ -207,6 +207,14 @@
     async del(name, id) {
       if (this.fallback) return this._saveFallback(name);
       return this._tx(name, 'readwrite', (os) => os.delete(id));
+    },
+    /** Write to several stores in one transaction: all of it lands or none of it does. */
+    async putAcross(byStore) {
+      const names = Object.keys(byStore);
+      if (this.fallback) { names.forEach((n) => this._saveFallback(n)); return; }
+      return this._tx(names, 'readwrite', (tx) => {
+        names.forEach((n) => byStore[n].forEach((r) => tx.objectStore(n).put(r)));
+      });
     },
     async putMany(name, recs) {
       if (this.fallback) return this._saveFallback(name);
@@ -264,6 +272,7 @@
       shipCost: int(s.shipCost),
       other: int(s.other),
       feesAuto: s.feesAuto === true,
+      prevStatus: s.prevStatus === 'unlisted' || s.prevStatus === 'listed' ? s.prevStatus : '',
     };
   }
   // Only plain base64 raster data URLs: anything else could smuggle markup into the page.
@@ -750,7 +759,7 @@
       <div id="inv-list" class="list"></div>`;
     $('#inv-sort').value = s.sort;
     bindSeg('inv-filter', (v) => { s.filter = v; s.limit = PAGE; renderInvList(); });
-    $('#inv-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderInvList(); }, 150));
+    $('#inv-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; if (document.contains(e.target)) renderInvList(); }, 150));
     $('#inv-sort').addEventListener('change', (e) => { s.sort = e.target.value; s.limit = PAGE; renderInvList(); });
     renderInvList();
   }
@@ -817,7 +826,7 @@
       <div id="sold-list" class="list"></div>`;
     $('#sold-sort').value = s.sort;
     bindSeg('sold-period', (v) => { s.period = v; s.limit = PAGE; renderSoldList(); });
-    $('#sold-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderSoldList(); }, 150));
+    $('#sold-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; if (document.contains(e.target)) renderSoldList(); }, 150));
     $('#sold-sort').addEventListener('change', (e) => { s.sort = e.target.value; s.limit = PAGE; renderSoldList(); });
     renderSoldList();
   }
@@ -862,7 +871,7 @@
       <div id="exp-cats"></div>
       <div id="exp-list" class="list"></div>`;
     bindSeg('exp-period', (v) => { s.period = v; s.limit = PAGE; renderExpList(); });
-    $('#exp-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; renderExpList(); }, 150));
+    $('#exp-q').addEventListener('input', debounce((e) => { s.q = e.target.value; s.limit = PAGE; if (document.contains(e.target)) renderExpList(); }, 150));
     renderExpList();
   }
 
@@ -913,6 +922,8 @@
     }
     sheetIsOpen = true;
     sheetDirty = false;
+    // An Undo toast must never sit over (and catch taps meant for) the sheet's controls.
+    if (toastHasUndo) { $('#toast').hidden = true; clearTimeout(toastTimer); }
     $('#sheet-title').textContent = title;
     // Fresh element per sheet so listeners from a previous sheet never linger.
     const fresh = sheetBody.cloneNode(false);
@@ -1052,7 +1063,7 @@
       <dl class="kv">
         ${row('SKU', esc(it.sku))}
         ${row('Category', esc(it.category))}
-        ${row('Bought', it.purchaseDate ? esc(fmtDate(it.purchaseDate)) + (!sold && d != null ? ` · ${d} days ago` : '') : '')}
+        ${row('Bought', it.purchaseDate ? esc(fmtDate(it.purchaseDate)) + (!sold && d != null ? ` · ${d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`}` : '') : '')}
         ${row('From', esc(it.source))}
         ${row('Cost', money(it.cost))}
         ${!sold && it.status === 'listed' ? row('List price', money(it.listPrice)) : ''}
@@ -1092,12 +1103,15 @@
           if (!confirm('Move this item back to inventory? The sale details will be removed.')) return;
           const prevSale = it.sale;
           const prevStatus = it.status;
-          it.status = 'listed'; it.sale = null; it.updatedAt = Date.now();
+          it.status = prevSale.prevStatus || (it.listedDate ? 'listed' : 'unlisted');
+          it.sale = null; it.updatedAt = Date.now();
           if (!(await save('items', it))) { it.status = prevStatus; it.sale = prevSale; return; }
+          const restoredStatus = it.status;
           finishSheet();
           toast('Moved back to inventory', async () => {
             it.status = 'sold'; it.sale = prevSale;
             if (await save('items', it)) rerenderKeepScroll();
+            else { it.status = restoredStatus; it.sale = null; }
           });
         } else if (a === 'delete') deleteItem(it);
       });
@@ -1133,7 +1147,7 @@
   const moneyField = (id, label, value, extra = '') => `
     <div class="field ${extra}">
       <label for="${id}">${esc(label)}</label>
-      <div class="money" data-cur="${esc(currencySymbol())}">
+      <div class="money"><span class="cur" aria-hidden="true">${esc(currencySymbol())}</span>
         <input id="${id}" name="${id}" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(moneyInput(value))}">
       </div>
     </div>`;
@@ -1336,7 +1350,9 @@
       price: it.listPrice || 0, shipCharged: 0, fees: 0, shipCost: 0, other: 0,
     };
     // Fees follow the platform estimate unless the user typed their own.
-    let feesManual = editing && !(it.sale.feesAuto || it.sale.fees === estimateFees(it.sale.platform, it.sale.price, it.sale.shipCharged));
+    // Fees follow the platform estimate unless the user typed their own. An existing sale keeps
+    // its recorded fee until price, shipping or platform is changed here.
+    let feesManual = editing && !it.sale.feesAuto;
     if (!editing) s.fees = estimateFees(s.platform, s.price, s.shipCharged);
 
     const html = `
@@ -1354,7 +1370,7 @@
         ${moneyField('s-shipc', 'Shipping paid by buyer', s.shipCharged)}
         <div class="field full">
           <label for="s-fees">Platform fees</label>
-          <div class="money" data-cur="${esc(currencySymbol())}">
+          <div class="money"><span class="cur" aria-hidden="true">${esc(currencySymbol())}</span>
             <input id="s-fees" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(moneyInput(s.fees))}">
           </div>
           <span class="hint" id="fee-hint"></span>
@@ -1378,11 +1394,13 @@
         shipCost: parseMoney(g('#s-shipcost').value),
         other: parseMoney(g('#s-other').value),
       });
-      const update = () => {
+      // recalc: may the fee be re-estimated now? Only when something the fee depends on changed
+      // (price, buyer-paid shipping, platform) — or on open for a new sale.
+      const update = (recalc) => {
         const v = read();
         const p = platformByName(v.platform);
-        if (!feesManual && p) {
-          g('#s-fees').value = moneyInput(estimateFees(v.platform, v.price || 0, v.shipCharged || 0));
+        if (!feesManual && recalc) {
+          g('#s-fees').value = p ? moneyInput(estimateFees(v.platform, v.price || 0, v.shipCharged || 0)) : '';
           v.fees = parseMoney(g('#s-fees').value);
         }
         const rate = p ? `${p.pct}%${p.fixed ? ' + ' + money(p.fixed) : ''}` : '';
@@ -1403,13 +1421,13 @@
       };
       body.addEventListener('input', (e) => {
         if (e.target.id === 's-fees') feesManual = true;
-        update();
+        update(e.target.id === 's-price' || e.target.id === 's-shipc');
       });
-      body.addEventListener('change', (e) => { if (e.target.id === 's-plat') update(); });
+      body.addEventListener('change', (e) => { if (e.target.id === 's-plat') update(true); });
       body.addEventListener('click', (e) => {
-        if (e.target.id === 'fee-auto') { e.preventDefault(); feesManual = false; update(); }
+        if (e.target.id === 'fee-auto') { e.preventDefault(); feesManual = false; update(true); }
       });
-      update();
+      update(!editing);
 
       guardSubmit(g('#sale-form'), async () => {
         const v = read();
@@ -1420,6 +1438,7 @@
         }
         const prev = { status: it.status, sale: it.sale, updatedAt: it.updatedAt };
         v.feesAuto = !feesManual && !!platformByName(v.platform);
+        v.prevStatus = editing ? it.sale.prevStatus : it.status;
         it.status = 'sold';
         it.sale = normalizeSale(v);
         it.updatedAt = Date.now();
@@ -1614,7 +1633,14 @@
             if (hit) { changed.push(it); undoRenames.push([it, before]); }
           });
         }
-        const ok = (await saveSettings()) && (!changed.length || (await saveMany('items', changed)));
+        let ok = true;
+        try {
+          await store.putAcross({ meta: [{ key: 'settings', value: state.settings }], items: changed });
+        } catch (err) {
+          console.error(err);
+          saveFailed();
+          ok = false;
+        }
         if (!ok) {
           state.settings = prevSettings;
           undoRenames.forEach(([it, b]) => { it.platform = b.platform; it.sale = b.sale; });
@@ -1729,7 +1755,8 @@
       'Date sold', 'Sold on', 'Sale price', 'Shipping charged', 'Fees', 'Shipping cost', 'Other costs', 'Profit', 'Days held', 'Notes'];
     const rows = state.items.map((i) => {
       const s = isSold(i) ? i.sale : null;
-      return [i.name, i.sku, i.category, i.status, i.source, i.purchaseDate, dec(i.cost), dec(i.listPrice), i.platform,
+      const wasListed = i.status === 'listed' || (s && s.prevStatus === 'listed');
+      return [i.name, i.sku, i.category, i.status, i.source, i.purchaseDate, dec(i.cost), wasListed ? dec(i.listPrice) : '', wasListed ? i.platform : '',
         s ? s.date : '', s ? s.platform : '', s ? dec(s.price) : '', s ? dec(s.shipCharged) : '', s ? dec(s.fees) : '',
         s ? dec(s.shipCost) : '', s ? dec(s.other) : '', s ? dec(saleProfit(i)) : '', daysHeld(i) == null ? '' : daysHeld(i), i.notes];
     });
@@ -1769,8 +1796,9 @@
         name: pick(names), category: cat, source: pick(sources), purchaseDate, cost,
         sku: `B${1 + Math.floor(rnd() * 9)}-${String(n + 1).padStart(3, '0')}`,
         status: rnd() < 0.75 ? 'listed' : 'unlisted', listPrice, platform: pick(plats.slice(0, 4)),
-        listedDate: addDays(purchaseDate, Math.floor(rnd() * 7)), notes: '', createdAt: Date.now() - (N - n) * 1000,
+        listedDate: '', notes: '', createdAt: Date.now() - (N - n) * 1000,
       });
+      if (it.status === 'listed') it.listedDate = addDays(purchaseDate, Math.floor(rnd() * 7));
       const sellAfter = 2 + Math.floor(rnd() * rnd() * 90);
       const saleDate = addDays(purchaseDate, sellAfter);
       if (it.status === 'listed' && saleDate <= today && rnd() < 0.85) {
@@ -1780,7 +1808,7 @@
         it.status = 'sold';
         it.sale = normalizeSale({
           date: saleDate, platform, price, shipCharged,
-          fees: estimateFees(platform, price, shipCharged), feesAuto: true,
+          fees: estimateFees(platform, price, shipCharged), feesAuto: true, prevStatus: 'listed',
           shipCost: platform === 'Local / Cash' ? 0 : Math.round((4 + rnd() * 10) * 100),
           other: rnd() < 0.3 ? Math.round(rnd() * 300) : 0,
         });
@@ -1805,10 +1833,12 @@
   // Toast
   // ---------------------------------------------------------------------------
   let toastTimer = null;
+  let toastHasUndo = false;
   function toast(msg, undo, ms) {
     const el = $('#toast');
     el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
     el.hidden = false;
+    toastHasUndo = !!undo;
     if (undo) {
       $('button', el).addEventListener('click', () => { el.hidden = true; clearTimeout(toastTimer); undo(); }, { once: true });
     }
@@ -1858,8 +1888,9 @@
       console.error(e);
       toast('Could not load saved data.', null, 6000);
     }
-    if (store.fallback && ls.get('rt:probe') == null && !ls.set('rt:probe', '1')) {
-      toast('Storage is blocked in this browser — changes won’t be saved.', null, 10000);
+    if (store.fallback && !ls.set('rt:probe', '1')) {
+      store.memoryOnly = true;
+      toast('Storage is blocked in this browser — changes last only until you close this tab.', null, 10000);
     }
     // A reload/tab restore while a sheet was open leaves its history entry behind: step off it.
     if (history.state && history.state.sheet) history.back();

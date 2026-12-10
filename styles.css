@@ -8,6 +8,9 @@
   --text-2: #5f6368;
   --accent: #257de0;
   --accent-ink: #ffffff;
+  --accent-fill: #1b6ac9; /* button fills: white text >= 4.5:1 */
+  --good-fill: #0b7a28;
+  --good-ink: #ffffff;
   --accent-soft: #e3effc;
   --good: #0b7a28;
   --good-soft: #e2f4e6;
@@ -37,6 +40,9 @@
     --text-2: #a0a4ab;
     --accent: #338ced;
     --accent-ink: #ffffff;
+    --accent-fill: #2370cd;
+    --good-fill: #4cc66a;
+    --good-ink: #06200e;
     --accent-soft: #16304f;
     --good: #4cc66a;
     --good-soft: #12301b;
@@ -118,7 +124,7 @@ main {
   position: fixed; z-index: 31;
   right: calc(16px + var(--safe-r)); bottom: calc(var(--tabbar-h) + var(--safe-b) + 16px);
   width: 56px; height: 56px; border-radius: 18px; border: 0;
-  background: var(--accent); color: var(--accent-ink);
+  background: var(--accent-fill); color: var(--accent-ink);
   display: grid; place-items: center; box-shadow: 0 6px 20px rgba(37,125,224,.4);
 }
 .fab svg { width: 28px; height: 28px; stroke-width: 2.4; }
@@ -251,8 +257,8 @@ details.table-view summary { cursor: pointer; color: var(--text-2); padding: 6px
   min-height: 46px; padding: 0 18px; border-radius: 12px; border: 1px solid var(--border);
   background: var(--surface); font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text);
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.btn.good { background: var(--good); border-color: var(--good); color: #fff; }
+.btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); }
+.btn.good { background: var(--good-fill); border-color: var(--good-fill); color: var(--good-ink); }
 .btn.danger { color: var(--bad); }
 .btn.block { width: 100%; }
 .btn:disabled { opacity: .5; }
@@ -274,9 +280,14 @@ details.table-view summary { cursor: pointer; color: var(--text-2); padding: 6px
   outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent;
 }
 .field .hint { font-size: 12px; color: var(--text-2); }
-.money { position: relative; }
-.money::before { content: attr(data-cur); position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-2); pointer-events: none; }
-.money input { padding-left: 26px; }
+.money {
+  display: flex; align-items: center; min-height: 46px; padding-left: 12px;
+  border: 1px solid var(--border); border-radius: 11px; background: var(--surface);
+}
+.money .cur { flex: none; color: var(--text-2); padding-right: 2px; white-space: nowrap; }
+.field .money input { flex: 1; min-width: 0; border: 0; background: transparent; padding-left: 2px; min-height: 44px; }
+.field .money input:focus { outline: none; }
+.money:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
 .form-section { grid-column: 1 / -1; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .form-section:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 
@@ -341,6 +352,8 @@ details.table-view summary { cursor: pointer; color: var(--text-2); padding: 6px
 }
 .toast button { background: none; border: 0; color: var(--accent); font-weight: 700; padding: 4px 8px; min-height: 40px; min-width: 56px; }
 @media (min-width: 900px) { .toast { bottom: 24px; margin-left: 110px; max-width: calc(100vw - 280px); } }
+/* While a sheet is open, messages appear at the top so they never cover its fields or buttons. */
+body.sheet-open .toast { top: calc(12px + var(--safe-t)); bottom: auto; margin-left: 0; }
 
 /* ---------- Settings ---------- */
 .set-list { display: flex; flex-direction: column; }
