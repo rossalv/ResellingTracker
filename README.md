@@ -12,7 +12,8 @@ No accounts, no server, no build step. Data is stored on your device (IndexedDB)
   Filter by unlisted / listed / stale, search, sort.
 - **Stock photos from the item name** – as you type a name, the app looks up free-licensed
   photos ([Openverse](https://openverse.org), then Wikipedia) and picks the best match; tap another
-  or choose *None*. If nothing matches, the item simply has no image. You can always use your
+  or choose *None* (that item then stays photo-free, even in bulk fills). If nothing matches,
+  the item simply has no image. You can always use your
   own camera photo instead. Existing items can be filled in bulk (Inventory tip, or
   **Settings → Stock photos**). The photo's credit and license are shown on the item.
 - **Mark as sold** – sale price, buyer-paid shipping, platform fees (auto-estimated from

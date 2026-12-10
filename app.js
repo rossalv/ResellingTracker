@@ -369,7 +369,8 @@
       listedDate: isISODate(o.listedDate) ? o.listedDate : '',
       notes: str(o.notes, 4000),
       photo,
-      photoSource: photo ? (o.photoSource === 'stock' ? 'stock' : 'user') : '',
+      // '' = no photo yet; 'none' = the user chose no photo, so automatic lookups leave it alone.
+      photoSource: photo ? (o.photoSource === 'stock' ? 'stock' : 'user') : o.photoSource === 'none' ? 'none' : '',
       photoCredit: photo && o.photoSource === 'stock' ? normalizeCredit(o.photoCredit) : null,
       sale: status === 'sold' ? normalizeSale(o.sale) : null,
       createdAt: int(o.createdAt) || Date.now(),
@@ -555,6 +556,9 @@
       : '';
   }
 
+  /** No photo, and the user hasn't opted out of one: a candidate for a stock photo. */
+  const wantsPhoto = (i) => !i.photo && i.photoSource !== 'none';
+
   // Photos are attached after rendering (hydratePhotos) so big data URLs never pass through HTML strings.
   function thumbHTML(it) {
     return it.photo ? `<span class="thumb"><img alt="" data-photo="${esc(it.id)}" decoding="async"></span>` : '';
@@ -611,7 +615,7 @@
       const prev = netFor(pr);
       if (prev.sold.length || prev.exps.length) {
         const diff = net - (prev.gross - prev.expTotal);
-        delta = `<span class="hero-delta">${icon(diff >= 0 ? 'up' : 'down')}<span class="num">${money(Math.abs(diff))}</span>&nbsp;vs ${esc(pr.label)}</span>`;
+        delta = `<span class="hero-delta">${icon(diff >= 0 ? 'up' : 'down')}<span class="num">${diff >= 0 ? '+' : '−'}${money(Math.abs(diff))}</span>&nbsp;vs ${esc(pr.label)}</span>`;
       }
     }
 
@@ -895,7 +899,7 @@
       name: (a, b) => a.name.localeCompare(b.name),
     };
     list.sort(sorters[s.sort] || sorters.newest);
-    const missing = state.items.filter((i) => !i.photo).length;
+    const missing = state.items.filter(wantsPhoto).length;
     $('#inv-tip').innerHTML = missing >= 3 && !bulkPhotos.running && !ls.get('rt:photoTipDone')
       ? `<div class="tip"><span class="kpi-icon">${icon('image')}</span>
           <span class="tip-text"><b>${missing} items have no photo.</b> Find stock photos from their names?</span>
@@ -1283,8 +1287,16 @@
       const ctl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctl ? setTimeout(() => ctl.abort(), 9000) : null;
       try {
-        const res = await fetch(url, { signal: ctl ? ctl.signal : undefined, credentials: 'omit' });
-        if (res.status === 429) { const e = new Error('rate limited'); e.rateLimited = true; throw e; }
+        const res = await fetch(url, { signal: ctl ? ctl.signal : undefined, credentials: 'omit', referrerPolicy: 'no-referrer' });
+        if (res.status === 429) {
+          // Openverse says how long to wait: {"detail":"… Expected available in 199 seconds."}
+          const body = await res.text().catch(() => '');
+          const m = /available in (\d+) second/i.exec(body);
+          const e = new Error('rate limited');
+          e.rateLimited = true;
+          e.retryAfter = m ? Math.min(+m[1], 86400) : 60;
+          throw e;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return await res.json();
       } finally {
@@ -1313,7 +1325,7 @@
             },
           }));
       } catch (e) {
-        if (e.rateLimited) this.openverseBlockedUntil = Date.now() + 60000;
+        if (e.rateLimited) this.openverseBlockedUntil = Date.now() + e.retryAfter * 1000;
         return [];
       }
     },
@@ -1322,7 +1334,7 @@
       try {
         const d = await this.getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*' +
           '&generator=search&gsrnamespace=0&gsrlimit=8&gsrsearch=' + encodeURIComponent(q) +
-          '&prop=pageimages&piprop=thumbnail&pithumbsize=480');
+          '&prop=pageimages&piprop=thumbnail&pithumbsize=480&pilicense=free');
         const pages = Object.values((d && d.query && d.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
         return pages
           .filter((pg) => pg.thumbnail && /^https:\/\/upload\.wikimedia\.org\//.test(pg.thumbnail.source))
@@ -1358,7 +1370,7 @@
       const ctl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctl ? setTimeout(() => ctl.abort(), 15000) : null;
       try {
-        const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: ctl ? ctl.signal : undefined });
+        const res = await fetch(url, { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl ? ctl.signal : undefined });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const blob = await res.blob();
         if (blob.type && !/^image\//.test(blob.type)) throw new Error('not an image');
@@ -1369,28 +1381,74 @@
     },
   };
 
+  /** Items saved before their photo search finished: look one up quietly afterwards. */
+  async function photoInBackground(items) {
+    try {
+      const results = await stock.search(items[0].name);
+      for (const r of results.slice(0, 3)) {
+        let photo;
+        try { photo = await stock.toDataURL(r.thumb); } catch (e) { continue; }
+        const live = items.filter((it) => state.items.includes(it) && wantsPhoto(it));
+        if (!live.length) return;
+        live.forEach((it) => { it.photo = photo; it.photoSource = 'stock'; it.photoCredit = r.credit; });
+        if (!(await saveMany('items', live))) {
+          live.forEach((it) => { it.photo = ''; it.photoSource = ''; it.photoCredit = null; });
+          return;
+        }
+        rerenderKeepScroll();
+        return;
+      }
+    } catch (e) { /* no photo is fine */ }
+  }
+
   /** Fill in stock photos for every item that has none (one search per distinct name). */
-  const bulkPhotos = { running: false, done: 0, total: 0 };
-  async function findMissingPhotos(onProgress) {
+  const bulkPhotos = { running: false, waiting: false, done: 0, total: 0 };
+  const bulkLabel = (short) => !bulkPhotos.running ? 'Done'
+    : `${bulkPhotos.waiting ? 'Waiting for the photo service…' : short ? '' : 'Finding photos…'} ${bulkPhotos.done}/${bulkPhotos.total}`.trim();
+  // Every on-screen bulk button (Settings, Inventory tip) shows the same progress.
+  function onBulkProgress() {
+    const b = document.getElementById('ph-bulk');
+    if (b) { b.disabled = true; b.textContent = bulkLabel(false); }
+    const t = document.querySelector('[data-act="bulk-photos"]');
+    if (t) { t.disabled = true; t.textContent = bulkLabel(true); }
+  }
+  async function findMissingPhotos() {
+    const onProgress = onBulkProgress;
     if (bulkPhotos.running) return;
     const groups = new Map();
-    state.items.filter((i) => !i.photo).forEach((i) => {
+    state.items.filter(wantsPhoto).forEach((i) => {
       const q = stock.cleanQuery(i.name);
       if (q.length < 3) return;
       if (!groups.has(q)) groups.set(q, []);
       groups.get(q).push(i);
     });
-    if (!groups.size) { toast('Every item already has a photo.'); return; }
+    if (!groups.size) {
+      toast(state.items.some(wantsPhoto) ? 'Those item names are too short to search for.' : 'Every item already has a photo.');
+      return;
+    }
     Object.assign(bulkPhotos, { running: true, done: 0, total: groups.size });
     let added = 0, missed = 0, failed = false;
     try {
+      // Openverse asked us to slow down: wait out a short pause rather than settle for worse matches.
+      const waitOutThrottle = async () => {
+        const wait = stock.openverseBlockedUntil - Date.now();
+        if (wait <= 0 || wait > 90000) return false;
+        bulkPhotos.waiting = true;
+        if (onProgress) onProgress();
+        await new Promise((r) => setTimeout(r, wait + 500));
+        bulkPhotos.waiting = false;
+        if (onProgress) onProgress();
+        return true;
+      };
       for (const items of groups.values()) {
-        const results = await stock.search(items[0].name);
+        await waitOutThrottle();
+        let results = await stock.search(items[0].name);
+        if (!results.length && await waitOutThrottle()) results = await stock.search(items[0].name); // throttled mid-search
         let photo = '', credit = null;
         for (const r of results.slice(0, 3)) {
           try { photo = await stock.toDataURL(r.thumb); credit = r.credit; break; } catch (e) { /* try the next one */ }
         }
-        const live = items.filter((it) => state.items.includes(it) && !it.photo);
+        const live = items.filter((it) => state.items.includes(it) && wantsPhoto(it));
         if (photo && live.length) {
           const prev = live.map((it) => [it, it.photo, it.photoSource, it.photoCredit]);
           live.forEach((it) => { it.photo = photo; it.photoSource = 'stock'; it.photoCredit = credit; });
@@ -1408,7 +1466,7 @@
         await new Promise((r) => setTimeout(r, 350)); // be gentle with the free APIs
       }
     } finally {
-      bulkPhotos.running = false;
+      bulkPhotos.running = false; bulkPhotos.waiting = false;
       if (onProgress) onProgress();
     }
     rerenderKeepScroll();
@@ -1456,11 +1514,11 @@
       results: [],
       selected: -1,        // index of the stock candidate being shown, -1 = none
       pending: null,       // download of the chosen candidate
-      cleared: false,      // user chose "no photo": stop auto-picking
+      cleared: !!(existing && existing.photoSource === 'none'), // user chose "no photo": stop auto-picking
       lastQuery: '',
       searching: false,
     };
-    const autoPhoto = !existing || !existing.photo; // only auto-pick when there's no photo yet
+    const autoPhoto = !existing || wantsPhoto(existing); // only auto-pick when there's no photo yet (and none wasn't chosen)
     const sold = existing && isSold(existing);
     const html = `
       <form class="form" id="item-form" novalidate>
@@ -1629,7 +1687,9 @@
         ph.selected = -1;
         if (!results.length) {
           renderStrip(); renderPreview();
-          note(navigator.onLine === false ? 'You’re offline — can’t search stock photos right now.' : 'No stock photo found for this name.');
+          note(navigator.onLine === false ? 'You’re offline — can’t search stock photos right now.'
+            : stock.openverseBlockedUntil > Date.now() ? 'The photo service is busy — tap “Stock photo” again in a minute.'
+              : 'No stock photo found for this name.');
           return;
         }
         note('Stock photos for “' + q + '” — tap one to use it.');
@@ -1675,6 +1735,9 @@
         if (sold && pdate && pdate > existing.sale.date) return fieldError('#f-pdate', 'Purchase date is after the sale date.');
         // A stock photo still downloading: give it a moment, then save with whatever we have.
         if (ph.pending) await Promise.race([ph.pending, new Promise((r) => setTimeout(r, 10000))]);
+        // Saved before the name search got to run (or finish): look a photo up afterwards.
+        const lookupLater = autoPhoto && !ph.photo && !ph.cleared &&
+          (ph.searching || ph.lastQuery !== stock.cleanQuery(name)) && stock.cleanQuery(name).length >= 3;
         const newStatus = sold ? 'sold' : status.value;
         const platform = sold ? it.platform : $('#f-plat', body).value;
         const rec = {
@@ -1689,7 +1752,7 @@
           platform,
           listedDate: newStatus === 'listed' ? (it.status === 'listed' && it.listedDate ? it.listedDate : todayISO()) : it.listedDate || '',
           photo: ph.photo,
-          photoSource: ph.photo ? ph.source || 'user' : '',
+          photoSource: ph.photo ? ph.source || 'user' : ph.cleared ? 'none' : '',
           photoCredit: ph.photo && ph.source === 'stock' ? ph.credit : null,
           notes: $('#f-notes', body).value.trim(),
           updatedAt: Date.now(),
@@ -1703,6 +1766,7 @@
           rerenderKeepScroll();
           openItem(existing.id);
           toast('Saved');
+          if (lookupLater) photoInBackground([existing]);
         } else {
           const qty = Math.max(1, Math.min(200, int($('#f-qty', body).value) || 1));
           const now = Date.now();
@@ -1718,6 +1782,7 @@
           }
           finishSheet('#inventory');
           toast(qty > 1 ? `Added ${qty} items` : 'Added to inventory');
+          if (lookupLater) photoInBackground(added);
         }
       });
     });
@@ -1941,7 +2006,7 @@
       </div>`;
     const isiOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-    const missingPhotos = state.items.filter((i) => !i.photo).length;
+    const missingPhotos = state.items.filter(wantsPhoto).length;
     const html = `
       ${!standalone ? `<div class="install-card">
         <b>Install on your phone</b>
@@ -1959,7 +2024,7 @@
         <div class="field full">
           <span class="hint">New items get a photo found from their name (Openverse and Wikipedia, free-licensed images). Fill in the rest here.</span>
           <button type="button" class="btn" id="ph-bulk" style="margin-top:6px" ${missingPhotos && !bulkPhotos.running ? '' : 'disabled'}>
-            ${bulkPhotos.running ? `Finding photos… ${bulkPhotos.done}/${bulkPhotos.total}` : missingPhotos ? `Find photos for ${missingPhotos} item${missingPhotos === 1 ? '' : 's'} without one` : 'Every item has a photo'}
+            ${bulkPhotos.running ? bulkLabel(false) : missingPhotos ? `Find photos for ${missingPhotos} item${missingPhotos === 1 ? '' : 's'} without one` : 'Every item has a photo'}
           </button>
         </div>
         <div class="form-section">General</div>
@@ -2010,10 +2075,7 @@
       const bulkBtn = $('#ph-bulk', body);
       bulkBtn.addEventListener('click', () => {
         bulkBtn.disabled = true;
-        findMissingPhotos(() => {
-          if (!document.contains(bulkBtn)) return;
-          bulkBtn.textContent = bulkPhotos.running ? `Finding photos… ${bulkPhotos.done}/${bulkPhotos.total}` : 'Done';
-        });
+        findMissingPhotos();
       });
       $('#plat-add', body).addEventListener('click', () => {
         list.insertAdjacentHTML('beforeend', platRow({ id: uid(), name: '', pct: 0, fixed: 0 }));
@@ -2310,9 +2372,7 @@
       ls.set('rt:photoTipDone', '1');
       act.disabled = true;
       act.textContent = 'Finding…';
-      findMissingPhotos(() => {
-        if (document.contains(act)) act.textContent = bulkPhotos.running ? `${bulkPhotos.done}/${bulkPhotos.total}` : 'Done';
-      });
+      findMissingPhotos();
     }
     else if (a === 'more-sold') { ui.sold.limit += PAGE; renderSoldList(); }
     else if (a === 'more-exp') { ui.exp.limit += PAGE; renderExpList(); }
